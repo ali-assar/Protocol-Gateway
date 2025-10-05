@@ -74,5 +74,3 @@ Follow `docs/report_test_plan.md` for a detailed walkthrough. In short:
 - Author: **Kiarash Mebadi** <kiyarash.mebadi@gmail.com>
 - Company: **Azarakhsh Maham Shargh**
 
-Feel free to open issues or PRs if you extend the Modbus bridge or add new ICD
-features!
