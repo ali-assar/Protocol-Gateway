@@ -6,7 +6,7 @@ INCLUDES := -I$(IECSDK)/include -I/usr/include/libxml2
 LIBS     := -L$(IECSDK)/lib -liec61850 -ljansson -lxml2 -lpthread
 BIN      := iec61850_csv_server
 
-SRC      := main.c mapping.c model_iec.c icd_parser.c
+SRC      := main.c mapping.c model_iec.c icd_parser.c modbus_bridge.c
 
 all: $(BIN)
 $(BIN): $(SRC)

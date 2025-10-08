@@ -12,13 +12,14 @@
 
 #include "icd_parser.h"
 #include "model_iec.h"
+#include "mapping.h"
 
 #define DEFAULT_PORT 102
 
 int main(int argc, char** argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "Usage: %s <model.cid> [tcp_port] [--ied NAME] [--ap ACCESSPOINT]\n", argv[0]);
+        fprintf(stderr, "Usage: %s <model.cid> [tcp_port] [--ied NAME] [--ap ACCESSPOINT] [--map CSV] [--serial TTY]\n", argv[0]);
         return 1;
     }
 
@@ -33,6 +34,8 @@ int main(int argc, char** argv)
 
     const char* ied_name = NULL;
     const char* ap_name = NULL;
+    const char* map_path = NULL;
+    const char* serial_path = NULL;
     while (argi < argc) {
         if (strcmp(argv[argi], "--ied") == 0) {
             if (argi + 1 >= argc) {
@@ -48,6 +51,22 @@ int main(int argc, char** argv)
                 return 1;
             }
             ap_name = argv[argi + 1];
+            argi += 2;
+        }
+        else if (strcmp(argv[argi], "--map") == 0) {
+            if (argi + 1 >= argc) {
+                fprintf(stderr, "Missing value for --map\n");
+                return 1;
+            }
+            map_path = argv[argi + 1];
+            argi += 2;
+        }
+        else if (strcmp(argv[argi], "--serial") == 0) {
+            if (argi + 1 >= argc) {
+                fprintf(stderr, "Missing value for --serial\n");
+                return 1;
+            }
+            serial_path = argv[argi + 1];
             argi += 2;
         }
         else {
@@ -69,7 +88,47 @@ int main(int argc, char** argv)
         fprintf(stderr, "❌ Failed to build model from ICD\n");
         return 4;
     }
+
+    if (map_path) {
+        char errbuf[128] = {0};
+        if (!load_mapping_csv(map_path, &ctx.mapping, errbuf, sizeof(errbuf))) {
+            fprintf(stderr, "❌ Failed to load mapping CSV '%s': %s\n", map_path, errbuf[0] ? errbuf : "unknown error");
+            free_mapping(&ctx.mapping);
+            return 5;
+        }
+        ctx.mapping_loaded = true;
+        snprintf(ctx.mapping_source, sizeof(ctx.mapping_source), "%s", map_path);
+        printf("Loaded mapping CSV '%s' with %zu entries\n", map_path, ctx.mapping.count);
+    }
+
+    if (ctx.mapping_loaded) {
+        int resolved = resolve_mapping_bindings(&ctx);
+        if (resolved < 0) {
+            fprintf(stderr, "❌ Failed to resolve mapping entries against model\n");
+            free_mapping(&ctx.mapping);
+            return 6;
+        }
+    }
+
+    ctx.modbus_cfg.baudrate = 115200;
+    ctx.modbus_cfg.data_bits = 8;
+    ctx.modbus_cfg.stop_bits = 1;
+    ctx.modbus_cfg.parity = 'N';
+    if (serial_path) {
+        snprintf(ctx.modbus_cfg.serial_path, sizeof(ctx.modbus_cfg.serial_path), "%s", serial_path);
+        ctx.modbus_cfg.enabled = true;
+    }
+
     // dump_model(ctx.model); // uncomment for debugging if you need to inspect the model tree
 
-    return start_server(&ctx, tcp_port);
+    int rc = start_server(&ctx, tcp_port);
+
+    if (ctx.mapping_loaded)
+        free_mapping(&ctx.mapping);
+    if (ctx.map_bindings) {
+        free(ctx.map_bindings);
+        ctx.map_bindings = NULL;
+        ctx.map_binding_count = 0;
+    }
+    return rc;
 }

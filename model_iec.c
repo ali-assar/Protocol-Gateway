@@ -21,6 +21,7 @@
 #include "iec61850_server.h"
 #include "iec61850_dynamic_model.h"
 #include "iec61850_model.h"
+#include "modbus_bridge.h"
 
 typedef struct {
     char path[128];
@@ -593,6 +594,119 @@ int build_model_from_icd(ServerCtx* ctx)
     return 0;
 }
 
+static DataAttribute* resolve_attribute_for_row(ServerCtx* ctx, MapRow* row)
+{
+    if (!ctx || !row)
+        return NULL;
+
+    const char* ldName = (row->ld[0]) ? row->ld : "LD0";
+    LogicalDevice* ld = serverctx_get_ld(ctx, ldName);
+    if (!ld) {
+        fprintf(stderr, "⚠️  mapping skip: LD '%s' not found for %s\n", ldName, row->iec_path);
+        return NULL;
+    }
+
+    if (!row->ln[0]) {
+        fprintf(stderr, "⚠️  mapping skip: LN missing for %s\n", row->iec_path);
+        return NULL;
+    }
+
+    ModelNode* lnNode = ModelNode_getChild((ModelNode*)ld, row->ln);
+    if (!lnNode) {
+        fprintf(stderr, "⚠️  mapping skip: LN '%s' not found under LD '%s' (%s)\n", row->ln, ldName, row->iec_path);
+        return NULL;
+    }
+
+    if (!row->do_name[0]) {
+        fprintf(stderr, "⚠️  mapping skip: DO missing for %s\n", row->iec_path);
+        return NULL;
+    }
+
+    ModelNode* doNode = ModelNode_getChild(lnNode, row->do_name);
+    if (!doNode) {
+        fprintf(stderr, "⚠️  mapping skip: DO '%s' not found in %s/%s\n", row->do_name, ldName, row->ln);
+        return NULL;
+    }
+
+    if (!row->da_path[0]) {
+        fprintf(stderr, "⚠️  mapping skip: DA path missing for %s\n", row->iec_path);
+        return NULL;
+    }
+
+    char pathCopy[sizeof(row->da_path)];
+    snprintf(pathCopy, sizeof(pathCopy), "%s", row->da_path);
+    char* saveptr = NULL;
+    char* token = strtok_r(pathCopy, ".", &saveptr);
+    ModelNode* current = doNode;
+
+    while (token) {
+        current = ModelNode_getChild(current, token);
+        if (!current) {
+            fprintf(stderr, "⚠️  mapping skip: component '%s' missing in DA path %s (%s)\n",
+                    token, row->da_path, row->iec_path);
+            return NULL;
+        }
+        token = strtok_r(NULL, ".", &saveptr);
+    }
+
+    if (!current || ModelNode_getType(current) != DataAttributeModelType) {
+        fprintf(stderr, "⚠️  mapping skip: resolved node is not a DataAttribute for %s\n", row->iec_path);
+        return NULL;
+    }
+
+    return (DataAttribute*)current;
+}
+
+int resolve_mapping_bindings(ServerCtx* ctx)
+{
+    if (!ctx)
+        return -1;
+
+    if (ctx->map_bindings) {
+        free(ctx->map_bindings);
+        ctx->map_bindings = NULL;
+        ctx->map_binding_count = 0;
+    }
+
+    if (!ctx->mapping_loaded || !ctx->mapping.rows || ctx->mapping.count == 0)
+        return 0;
+
+    ctx->map_bindings = calloc(ctx->mapping.count, sizeof(MapBinding));
+    if (!ctx->map_bindings) {
+        fprintf(stderr, "❌ OOM while allocating mapping bindings\n");
+        return -1;
+    }
+
+    size_t resolved = 0;
+    for (size_t i = 0; i < ctx->mapping.count; ++i) {
+        MapRow* row = &ctx->mapping.rows[i];
+        DataAttribute* attr = resolve_attribute_for_row(ctx, row);
+        if (!attr)
+            continue;
+
+        ctx->map_bindings[resolved].row = row;
+        ctx->map_bindings[resolved].attribute = attr;
+        resolved++;
+    }
+
+    ctx->map_binding_count = resolved;
+
+    if (resolved == 0) {
+        free(ctx->map_bindings);
+        ctx->map_bindings = NULL;
+        fprintf(stderr, "⚠️  no mapping entries resolved; Modbus bridge will be idle\n");
+        return 0;
+    }
+
+    if (resolved < ctx->mapping.count) {
+        fprintf(stderr, "ℹ️  mapping bindings: resolved %zu/%zu entries\n", resolved, ctx->mapping.count);
+    } else {
+        fprintf(stdout, "Mapping bindings resolved: %zu entries\n", resolved);
+    }
+
+    return (int)resolved;
+}
+
 /* ---------- Server bootstrap and processing loop ---------- */
 
 int start_server(ServerCtx* ctx, int tcp_port) {
@@ -605,12 +719,20 @@ int start_server(ServerCtx* ctx, int tcp_port) {
         return -1;
     }
 
+    if (ctx->modbus_cfg.enabled) {
+        if (modbus_bridge_init(ctx) != 0) {
+            fprintf(stderr, "⚠️  Modbus bridge initialization failed; continuing without Modbus polling\n");
+            ctx->modbus_cfg.enabled = false;
+        }
+    }
+
     printf("✅ MMS server listening on TCP %d ...\n", tcp_port);
     while (1) {
         IedServer_processIncomingData(ctx->server);
         IedServer_performPeriodicTasks(ctx->server);
         usleep(50 * 1000);
     }
+    modbus_bridge_shutdown(ctx);
     return 0;
 }
 
