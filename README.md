@@ -16,10 +16,10 @@ the original device. The code is written in C and uses the
 - 🔁 **Runtime MMS server** (`start_server`) – exposes the generated model over
   the standard 61850 MMS interface. Multiple ICDs can be loaded by selecting
   `--ied` and `--ap` on the command line.
-- 🔌 **Modbus mapping groundwork** (`mapping.c`, `mapping.h`) – CSV mapping files
-  are parsed so that IEC 61850 attributes can be linked to Modbus coils,
-  discrete inputs, and registers. This is the foundation for future
-  IEC↔Modbus data exchange.
+- 🔌 **Online Modbus bridge** (`mapping.c`, `modbus_bridge.c`) – CSV mapping
+  files are parsed and bound to live IEC 61850 data attribute handles. A
+  background thread polls Modbus RTU (coils, discrete inputs, input registers)
+  over RS-485 and pushes the values into the MMS server in real time.
 - 🧪 **Test plan** (`docs/report_test_plan.md`) – step-by-step instructions for
   enabling datasets, activating reports, and validating triggers using the SDK
   sample client or IEDScout.
@@ -46,13 +46,29 @@ Edit the `Makefile` if your SDK paths differ.
 
 ## Running a Server
 ```bash
-./iec61850_csv_server <ICD file> [tcp_port] [--ied NAME] [--ap ACCESSPOINT]
+./iec61850_csv_server <ICD file> [tcp_port] \
+    [--ied NAME] [--ap ACCESSPOINT] \
+    [--map mapping.csv] [--serial /dev/ttyS2]
 
 # Example
-./iec61850_csv_server DemoIED.cid 15000 --ied DemoIED --ap S1
+./iec61850_csv_server DemoIED.cid 15000 \
+    --ied DemoIED --ap S1 \
+    --map DemoIED.csv \
+    --serial /dev/ttyS2
 ```
 The optional `--ied` / `--ap` filters limit parsing to one device inside a
-larger SCL file.
+larger SCL file. Supplying `--map` loads the Modbus CSV, resolves each entry
+against the dynamic IEC model, and enables polling. The `--serial` option starts
+the Modbus bridge on the given RS-485 port (non-blocking, 115200-8-N-1).
+
+Polling cadence defaults to 250 ms; adjust `MODBUS_POLL_INTERVAL_MS` in
+`modbus_bridge.c` to tune it for your deployment.
+
+### CSV Expectations
+- Columns: `iec_path,fc,cdc,modbus_type,modbus_address,modbus_device_id,enabled,description`
+- Supported `modbus_type`: `coil`, `discrete_input`, `input_register`
+- Use `.bitN` suffixes to map individual bits of SPC/DPC values to coils or
+  discrete inputs (e.g. `Pos.stVal.bit0`, `Pos.stVal.bit1`).
 
 ## Testing Reports
 Follow `docs/report_test_plan.md` for a detailed walkthrough. In short:
@@ -62,15 +78,14 @@ Follow `docs/report_test_plan.md` for a detailed walkthrough. In short:
 3. Modify the dataset members (either programmatically or via IEDScout) and
    observe generated reports.
 
-## Modbus Integration Roadmap
-- `mapping.c` already parses CSV rows with IEC paths, FC, CDC, and Modbus
-  targets.
-- Next steps involve:
-  - polling Modbus registers/coils and updating MMS attributes using
-    `IedServer_updateAttributeValue`.
-  - propagating control commands from MMS to Modbus using the stored mapping.
+## Modbus Bridge Roadmap
+- ✅ CSV rows are resolved to live MMS attributes; Modbus coils/inputs/registers
+  are polled cyclically and update the IEC 61850 cache (triggering reports).
+- ⏭️ Planned next steps:
+  - add write-back for control operations (FC=CO) to Modbus coils/registers;
+  - support multi-register analog values (INT32, FLOAT32) with scaling;
+  - expose configurable polling intervals and diagnostics (per-point status).
 
 ## Credits
 - Author: **Kiarash Mebadi** <kiyarash.mebadi@gmail.com>
 - Company: **Azarakhsh Maham Shargh**
-
