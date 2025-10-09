@@ -32,6 +32,7 @@ typedef struct {
     DoDaEntry* items;
    size_t count;
    size_t capacity;
+   bool is_dpc;
 } DoDaCollector;
 
 typedef struct {
@@ -282,6 +283,11 @@ static void ensure_da_path(ModelNode* doNode, const DoDaCollector* col, const Do
         else if (isLeaf)
             attrType = type_from_btype(meta->info.bType);
 
+        if (col && col->is_dpc && isLeaf) {
+            if (strcmp(partial, "Oper.ctlVal") == 0 || strcmp(partial, "Cancel.ctlVal") == 0)
+                attrType = IEC61850_ENUMERATED;
+        }
+
         ModelNode* next = ModelNode_getChild(current, token);
         if (!next) {
             FunctionalConstraint fc = fc_from_string(meta->info.fc);
@@ -301,6 +307,7 @@ static void build_do_from_icd(ModelNode* doNode, const DOInfo* doInfo)
         return;
 
     DoDaCollector col = {0};
+    col.is_dpc = (doInfo->cdc[0] && !strcasecmp(doInfo->cdc, "DPC"));
     icd_foreach_da(doInfo->do_type_id, collect_da_callback, &col);
     if (col.count == 0) {
         free(col.items);

@@ -342,11 +342,9 @@ static void apply_modbus_value(ModbusBridge* bridge, MapBinding* binding, uint16
             } else {
                 newVal = (int16_t)rawValue;
             }
-            if (row->cdc == CDC_DPC && row->bit_index < 0) {
-                if (newVal >= 0 && newVal <= 3)
-                    IedServer_updateDbposValue(ctx->server, da, (Dbpos)newVal);
-                else
-                    IedServer_updateInt32AttributeValue(ctx->server, da, newVal);
+            if (row->cdc == CDC_DPC) {
+                int32_t dbposVal = newVal & 0x3;
+                IedServer_updateDbposValue(ctx->server, da, (Dbpos)dbposVal);
             } else {
                 IedServer_updateInt32AttributeValue(ctx->server, da, newVal);
             }
