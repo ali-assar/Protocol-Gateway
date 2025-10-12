@@ -453,21 +453,31 @@ static void dataset_member_callback(const FCDAInfo* info, void* ctx)
 
     char variable[256];
     const char* fc = info->fc[0] ? info->fc : "ST";
-    snprintf(variable, sizeof(variable), "%s/%s$%s$%s", targetLd, targetLn,
-             fc, info->doName[0] ? info->doName : "");
 
+    char doBuf[128] = {0};
+    if (info->doName[0]) {
+        strncpy(doBuf, info->doName, sizeof(doBuf) - 1);
+        for (char* p = doBuf; *p; ++p)
+            if (*p == '.')
+                *p = '$';
+    }
+
+    char daBuf[128] = {0};
     if (info->daName[0]) {
-        char daBuf[128];
         strncpy(daBuf, info->daName, sizeof(daBuf) - 1);
-        daBuf[sizeof(daBuf) - 1] = '\0';
         for (char* p = daBuf; *p; ++p)
             if (*p == '.')
                 *p = '$';
-        if (info->doName[0] == '\0') {
-            size_t len = strlen(variable);
-            if (len > 0 && variable[len - 1] == '$')
-                variable[len - 1] = '\0';
-        }
+    }
+
+    snprintf(variable, sizeof(variable), "%s/%s$%s", targetLd, targetLn, fc);
+
+    if (doBuf[0]) {
+        strncat(variable, "$", sizeof(variable) - strlen(variable) - 1);
+        strncat(variable, doBuf, sizeof(variable) - strlen(variable) - 1);
+    }
+
+    if (daBuf[0]) {
         strncat(variable, "$", sizeof(variable) - strlen(variable) - 1);
         strncat(variable, daBuf, sizeof(variable) - strlen(variable) - 1);
     }
@@ -691,8 +701,50 @@ int resolve_mapping_bindings(ServerCtx* ctx)
         if (!attr)
             continue;
 
-        ctx->map_bindings[resolved].row = row;
-        ctx->map_bindings[resolved].attribute = attr;
+        MapBinding* binding = &ctx->map_bindings[resolved];
+        binding->row = row;
+        binding->attribute = attr;
+        binding->disabled = false;
+        binding->consecutive_failures = 0;
+        binding->dpc_master = NULL;
+        binding->dpc_cached_value = 0;
+        binding->dpc_cache_valid = false;
+        binding->pending_write = false;
+        binding->pending_value = 0;
+        binding->pending_write_failures = 0;
+        binding->write_handler_registered = false;
+        binding->control_object = NULL;
+        binding->control_handler_registered = false;
+
+        if (row->cdc == CDC_DPC) {
+            MapBinding* master = NULL;
+            for (size_t j = 0; j < resolved; ++j) {
+                MapBinding* other = &ctx->map_bindings[j];
+                if (other->attribute == attr && other->row && other->row->cdc == CDC_DPC) {
+                    master = other->dpc_master ? other->dpc_master : other;
+                    break;
+                }
+            }
+            if (master)
+                binding->dpc_master = master;
+            else
+                binding->dpc_master = binding;
+        }
+
+        if (strcasecmp(row->fc, "CO") == 0) {
+            ModelNode* node = (ModelNode*)binding->attribute;
+            while (node) {
+                ModelNode* parent = ModelNode_getParent(node);
+                if (!parent)
+                    break;
+                if (ModelNode_getType(parent) == DataObjectModelType) {
+                    binding->control_object = (DataObject*)parent;
+                    break;
+                }
+                node = parent;
+            }
+        }
+
         resolved++;
     }
 

@@ -12,11 +12,20 @@
 #include "mapping.h"
 #include <pthread.h>
 
-typedef struct {
+typedef struct MapBinding {
     MapRow* row;
     DataAttribute* attribute;
     bool disabled;
     uint32_t consecutive_failures;
+    struct MapBinding* dpc_master;
+    uint8_t dpc_cached_value;
+    bool dpc_cache_valid;
+    bool pending_write;
+    uint16_t pending_value;
+    uint32_t pending_write_failures;
+    bool write_handler_registered;
+    DataObject* control_object;
+    bool control_handler_registered;
 } MapBinding;
 
 struct ModbusBridge;

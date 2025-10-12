@@ -9,6 +9,7 @@
 #include <libxml/parser.h>
 #include <libxml/tree.h>
 #include <string.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
 
@@ -404,8 +405,14 @@ static void register_ln_instance(const char* ldInst, bool isLn0, const char* pre
     if (!e)
         return;
 
-    if (ldInst)
+    if (ldInst) {
+        if ((uintptr_t)ldInst < 0x1000) {
+            fprintf(stderr, "❌ register_ln_instance: ldInst pointer 0x%zx is invalid (lnName=%s)\n",
+                    (size_t)(uintptr_t)ldInst, lnName ? lnName : "(null)");
+            return;
+        }
         snprintf(e->ldInst, sizeof(e->ldInst), "%s", ldInst);
+    }
     if (prefix)
         snprintf(e->prefix, sizeof(e->prefix), "%s", prefix);
     if (lnClass)
