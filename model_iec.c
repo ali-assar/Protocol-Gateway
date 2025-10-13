@@ -16,6 +16,7 @@
 
 #include "model_iec.h"
 #include "icd_parser.h"
+/* includes برای کنترل نمونه‌ای حذف شد */
 
 #include "iec61850_common.h"
 #include "iec61850_server.h"
@@ -259,6 +260,7 @@ static void ensure_da_path(ModelNode* doNode, const DoDaCollector* col, const Do
     ModelNode* current = doNode;
     const char* cursor = entry->path;
 
+    bool underCO = false;
     while (cursor && *cursor) {
         const char* dot = strchr(cursor, '.');
         size_t tokenLen = dot ? (size_t)(dot - cursor) : strlen(cursor);
@@ -290,7 +292,13 @@ static void ensure_da_path(ModelNode* doNode, const DoDaCollector* col, const Do
 
         ModelNode* next = ModelNode_getChild(current, token);
         if (!next) {
-            FunctionalConstraint fc = fc_from_string(meta->info.fc);
+            FunctionalConstraint fc;
+            if (!underCO && (strcmp(token, "Oper") == 0 || strcmp(token, "Cancel") == 0 || strcmp(token, "SBO") == 0 || strcmp(token, "SBOw") == 0))
+                underCO = true;
+            if (underCO)
+                fc = IEC61850_FC_CO;
+            else
+                fc = fc_from_string(meta->info.fc);
             next = (ModelNode*) DataAttribute_create(token, current, attrType, fc, meta->info.trgOps, 0, 0);
         }
 
@@ -315,6 +323,81 @@ static void build_do_from_icd(ModelNode* doNode, const DOInfo* doInfo)
     }
 
     qsort(col.items, col.count, sizeof(DoDaEntry), compare_entries_by_depth);
+
+    /* Ensure Oper/Cancel immediate children are created in expected order (like examples) */
+    const char* oper_fields_7[] = { "ctlVal", "operTm", "origin", "ctlNum", "T", "Test", "Check" };
+    const char* oper_fields_6[] = { "ctlVal",            "origin", "ctlNum", "T", "Test", "Check" };
+    const char* cancel_fields_6[] = { "ctlVal", "operTm", "origin", "ctlNum", "T", "Test" };
+    const char* cancel_fields_5[] = { "ctlVal",           "origin", "ctlNum", "T", "Test" };
+
+    /* helper to create a DA child with FC=CO and type from DAInfo */
+    ModelNode* create_child_fc_co(ModelNode* parent, const char* name, const DAInfo* info)
+    {
+        if (!parent || !name || !info) return NULL;
+        ModelNode* n = ModelNode_getChild(parent, name);
+        if (n) return n;
+        DataAttributeType at = IEC61850_CONSTRUCTED;
+        if (strcasecmp(info->bType, "Struct") != 0)
+            at = type_from_btype(info->bType);
+        return (ModelNode*) DataAttribute_create(name, parent, at, IEC61850_FC_CO, info->trgOps, 0, 0);
+    }
+
+    /* Ensure Oper immediate children in fixed order */
+    bool has_oper = icd_da_exists(doInfo->do_type_id, "Oper.ctlVal");
+    if (has_oper) {
+        ModelNode* oper = ModelNode_getChild(doNode, "Oper");
+        if (!oper)
+            oper = (ModelNode*) DataAttribute_create("Oper", doNode, IEC61850_CONSTRUCTED, IEC61850_FC_CO, 0, 0, 0);
+
+        bool has_operTm = icd_da_exists(doInfo->do_type_id, "Oper.operTm");
+        const char** fields = has_operTm ? oper_fields_7 : oper_fields_6;
+        size_t field_count = has_operTm ? 7 : 6;
+        for (size_t i = 0; i < field_count; ++i) {
+            char path[64];
+            snprintf(path, sizeof(path), "Oper.%s", fields[i]);
+            DAInfo inf;
+            if (icd_find_da_info(doInfo->do_type_id, path, &inf))
+                create_child_fc_co(oper, fields[i], &inf);
+        }
+    }
+
+    /* Ensure Cancel immediate children in fixed order (if exists) */
+    bool has_cancel = icd_da_exists(doInfo->do_type_id, "Cancel.ctlVal");
+    if (has_cancel) {
+        ModelNode* cancel = ModelNode_getChild(doNode, "Cancel");
+        if (!cancel)
+            cancel = (ModelNode*) DataAttribute_create("Cancel", doNode, IEC61850_CONSTRUCTED, IEC61850_FC_CO, 0, 0, 0);
+
+        bool has_cancel_operTm = icd_da_exists(doInfo->do_type_id, "Cancel.operTm");
+        const char** fields = has_cancel_operTm ? cancel_fields_6 : cancel_fields_5;
+        size_t field_count = has_cancel_operTm ? 6 : 5;
+        for (size_t i = 0; i < field_count; ++i) {
+            char path[64];
+            snprintf(path, sizeof(path), "Cancel.%s", fields[i]);
+            DAInfo inf;
+            if (icd_find_da_info(doInfo->do_type_id, path, &inf))
+                create_child_fc_co(cancel, fields[i], &inf);
+        }
+    }
+
+    /* Ensure SBOw immediate children in fixed order (if exists) */
+    bool has_sbow = icd_da_exists(doInfo->do_type_id, "SBOw.ctlVal");
+    if (has_sbow) {
+        ModelNode* sbow = ModelNode_getChild(doNode, "SBOw");
+        if (!sbow)
+            sbow = (ModelNode*) DataAttribute_create("SBOw", doNode, IEC61850_CONSTRUCTED, IEC61850_FC_CO, 0, 0, 0);
+
+        bool has_sbow_operTm = icd_da_exists(doInfo->do_type_id, "SBOw.operTm");
+        const char** fields = has_sbow_operTm ? oper_fields_7 : oper_fields_6;
+        size_t field_count = has_sbow_operTm ? 7 : 6;
+        for (size_t i = 0; i < field_count; ++i) {
+            char path[64];
+            snprintf(path, sizeof(path), "SBOw.%s", fields[i]);
+            DAInfo inf;
+            if (icd_find_da_info(doInfo->do_type_id, path, &inf))
+                create_child_fc_co(sbow, fields[i], &inf);
+        }
+    }
 
     for (size_t i = 0; i < col.count; ++i)
         ensure_da_path(doNode, &col, &col.items[i]);
@@ -768,9 +851,13 @@ int resolve_mapping_bindings(ServerCtx* ctx)
 
 /* ---------- Server bootstrap and processing loop ---------- */
 
+
 int start_server(ServerCtx* ctx, int tcp_port) {
     ctx->server = IedServer_create(ctx->model);
     IedServer_setServerIdentity(ctx->server, "Dyn-CSV+ICD", "Protocol Gateway", "v0.3");
+
+    modbus_install_control_handlers(ctx);
+
     IedServer_startThreadless(ctx->server, tcp_port);
 
     if (!IedServer_isRunning(ctx->server)) {
@@ -782,6 +869,9 @@ int start_server(ServerCtx* ctx, int tcp_port) {
         if (modbus_bridge_init(ctx) != 0) {
             fprintf(stderr, "⚠️  Modbus bridge initialization failed; continuing without Modbus polling\n");
             ctx->modbus_cfg.enabled = false;
+        }
+        else if (ctx->modbus_bridge) {
+            modbus_bridge_apply_control_models(ctx->modbus_bridge);
         }
     }
 

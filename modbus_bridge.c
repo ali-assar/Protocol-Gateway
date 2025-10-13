@@ -30,8 +30,20 @@ typedef struct ModbusBridge {
     pthread_mutex_t pending_mutex;
 } ModbusBridge;
 
+#ifndef CTRL_LOG_ENABLED
+#define CTRL_LOG_ENABLED 0
+#endif
+#define CTRL_LOG(...) do { if (CTRL_LOG_ENABLED) fprintf(stderr, __VA_ARGS__); } while (0)
+
 static bool write_all(int fd, const uint8_t* buf, size_t len);
 static bool read_exact(int fd, uint8_t* buf, size_t len, int timeout_ms);
+
+static void modbus_reflect_control_value(ServerCtx* ctx,
+                                         DataObject* control_object,
+                                         int32_t rawValue);
+static void apply_bit_update_uint32(bool bit_value, int bit_index, uint32_t* target);
+static void apply_bit_update_int64(bool bit_value, int bit_index, int64_t* target);
+static void modbus_debug_reference(ModelNode* node, char* buf, size_t len);
 
 static uint16_t modbus_crc16(const uint8_t* data, size_t length)
 {
@@ -46,6 +58,65 @@ static uint16_t modbus_crc16(const uint8_t* data, size_t length)
         }
     }
     return crc;
+}
+
+static void modbus_debug_reference(ModelNode* node, char* buf, size_t len)
+{
+    if (!buf || len == 0)
+        return;
+    if (node)
+        ModelNode_getObjectReference(node, buf);
+    else
+        snprintf(buf, len, "(null)");
+}
+
+static DataObject* modbus_ensure_control_object(MapBinding* binding)
+{
+    if (!binding)
+        return NULL;
+
+    ModelNode* node = binding->control_object
+        ? (ModelNode*)binding->control_object
+        : (ModelNode*)binding->attribute;
+
+    while (node && ModelNode_getType(node) != DataObjectModelType)
+        node = ModelNode_getParent(node);
+
+    if (!node || ModelNode_getType(node) != DataObjectModelType)
+        return NULL;
+
+    if (!binding->control_object)
+        binding->control_object = (DataObject*)node;
+
+    return (DataObject*)node;
+}
+
+static DataObject* modbus_resolve_control_node(ModelNode* node)
+{
+    while (node && ModelNode_getType(node) != DataObjectModelType)
+        node = ModelNode_getParent(node);
+    if (!node || ModelNode_getType(node) != DataObjectModelType)
+        return NULL;
+    return (DataObject*)node;
+}
+
+static DataAttribute* modbus_get_ctl_model_attribute(MapBinding* binding)
+{
+    DataObject* control_do = modbus_ensure_control_object(binding);
+    if (!control_do)
+        return NULL;
+
+    ModelNode* ctl_model_node = ModelNode_getChild((ModelNode*)control_do, "ctlModel");
+    if (!ctl_model_node) {
+        ModelNode* cf_node = ModelNode_getChild((ModelNode*)control_do, "CF");
+        if (cf_node)
+            ctl_model_node = ModelNode_getChild(cf_node, "ctlModel");
+    }
+
+    if (!ctl_model_node || ModelNode_getType(ctl_model_node) != DataAttributeModelType)
+        return NULL;
+
+    return (DataAttribute*)ctl_model_node;
 }
 
 static bool modbus_schedule_pending_write(ModbusBridge* bridge,
@@ -71,7 +142,8 @@ static bool modbus_schedule_pending_write(ModbusBridge* bridge,
         if (target_attr && binding->attribute != target_attr)
             continue;
 
-        if (target_object && binding->control_object != target_object)
+        DataObject* binding_control = modbus_ensure_control_object(binding);
+        if (target_object && binding_control != target_object)
             continue;
 
         uint16_t pendingVal = 0;
@@ -97,6 +169,137 @@ static bool modbus_schedule_pending_write(ModbusBridge* bridge,
     pthread_mutex_unlock(&bridge->pending_mutex);
 
     return scheduled;
+}
+
+static void modbus_update_binding_value(ServerCtx* ctx, MapBinding* binding, uint16_t rawValue)
+{
+    if (!ctx || !ctx->server || !binding || !binding->attribute || !binding->row)
+        return;
+
+    MapRow* row = binding->row;
+    DataAttribute* da = binding->attribute;
+
+    bool bitVal = (rawValue & 0x1) != 0;
+
+    if (row->cdc == CDC_DPC) {
+        MapBinding* master = (binding->dpc_master) ? binding->dpc_master : binding;
+        IedServer_lockDataModel(ctx->server);
+
+        uint32_t current;
+        if (master->dpc_cache_valid) {
+            current = master->dpc_cached_value & 0x3;
+        } else {
+            current = 0;
+            MmsValue* existing = IedServer_getAttributeValue(ctx->server, da);
+            if (existing)
+                current = (uint32_t)(MmsValue_toInt32(existing) & 0x3);
+            master->dpc_cached_value = (uint8_t)(current & 0x3);
+            master->dpc_cache_valid = true;
+        }
+
+        if (row->bit_index >= 0) {
+            if (bitVal)
+                current |= (uint32_t)(1u << row->bit_index);
+            else
+                current &= ~(uint32_t)(1u << row->bit_index);
+        } else {
+            current = (uint32_t)(rawValue & 0x3);
+        }
+        master->dpc_cached_value = (uint8_t)(current & 0x3);
+        IedServer_updateDbposValue(ctx->server, da, (Dbpos)(master->dpc_cached_value));
+        IedServer_updateInt32AttributeValue(ctx->server, da, master->dpc_cached_value);
+        IedServer_unlockDataModel(ctx->server);
+        return;
+    }
+
+    IedServer_lockDataModel(ctx->server);
+    DataAttributeType type = DataAttribute_getType(da);
+
+    switch (type) {
+        case IEC61850_BOOLEAN: {
+            bool newVal = (row->bit_index >= 0) ? bitVal : (rawValue != 0);
+            IedServer_updateBooleanAttributeValue(ctx->server, da, newVal);
+            break;
+        }
+        case IEC61850_INT8:
+        case IEC61850_INT16:
+        case IEC61850_INT32:
+        case IEC61850_ENUMERATED: {
+            int32_t newVal;
+            if (row->bit_index >= 0) {
+                int32_t current = IedServer_getInt32AttributeValue(ctx->server, da);
+                if (bitVal)
+                    current |= (1 << row->bit_index);
+                else
+                    current &= ~(1 << row->bit_index);
+                newVal = current;
+            } else {
+                newVal = (int16_t)rawValue;
+            }
+            if (row->cdc == CDC_DPC && row->bit_index < 0) {
+                if (newVal >= 0 && newVal <= 3)
+                    IedServer_updateDbposValue(ctx->server, da, (Dbpos)newVal);
+                else
+                    IedServer_updateInt32AttributeValue(ctx->server, da, newVal);
+            } else {
+                IedServer_updateInt32AttributeValue(ctx->server, da, newVal);
+            }
+            break;
+        }
+        case IEC61850_INT64: {
+            int64_t newVal;
+            if (row->bit_index >= 0) {
+                int64_t current = IedServer_getInt64AttributeValue(ctx->server, da);
+                apply_bit_update_int64(bitVal, row->bit_index, &current);
+                newVal = current;
+            } else {
+                newVal = rawValue;
+            }
+            IedServer_updateInt64AttributeValue(ctx->server, da, newVal);
+            break;
+        }
+        case IEC61850_INT8U:
+        case IEC61850_INT16U:
+        case IEC61850_INT24U:
+        case IEC61850_INT32U: {
+            uint32_t newVal;
+            if (row->bit_index >= 0) {
+                uint32_t current = IedServer_getUInt32AttributeValue(ctx->server, da);
+                apply_bit_update_uint32(bitVal, row->bit_index, &current);
+                newVal = current;
+            } else {
+                newVal = rawValue;
+            }
+            IedServer_updateUnsignedAttributeValue(ctx->server, da, newVal);
+            break;
+        }
+        case IEC61850_GENERIC_BITSTRING: {
+            uint32_t current = IedServer_getBitStringAttributeValue(ctx->server, da);
+            if (row->bit_index >= 0)
+                apply_bit_update_uint32(bitVal, row->bit_index, &current);
+            else
+                current = rawValue;
+            IedServer_updateBitStringAttributeValue(ctx->server, da, current);
+            break;
+        }
+        case IEC61850_QUALITY: {
+            uint32_t current = IedServer_getBitStringAttributeValue(ctx->server, da);
+            if (row->bit_index >= 0)
+                apply_bit_update_uint32(bitVal, row->bit_index, &current);
+            else
+                current = rawValue;
+            IedServer_updateBitStringAttributeValue(ctx->server, da, current);
+            break;
+        }
+        default:
+            IedServer_unlockDataModel(ctx->server);
+            fprintf(stderr, "⚠️  Modbus: attribute type %d not supported for %s\n",
+                    type, row->iec_path);
+            binding->disabled = true;
+            return;
+    }
+
+    IedServer_unlockDataModel(ctx->server);
 }
 
 static bool modbus_write_coil(ModbusBridge* bridge, const MapBinding* binding, uint16_t value)
@@ -249,36 +452,7 @@ static void modbus_process_pending_writes(ModbusBridge* bridge)
     }
 }
 
-static MmsDataAccessError modbus_control_write_handler(DataAttribute* dataAttribute,
-                                                       MmsValue* value,
-                                                       ClientConnection connection,
-                                                       void* parameter)
-{
-    (void)connection;
-    ServerCtx* ctx = (ServerCtx*)parameter;
-    if (!ctx || !ctx->modbus_bridge)
-        return DATA_ACCESS_ERROR_TEMPORARILY_UNAVAILABLE;
-
-    ModbusBridge* bridge = ctx->modbus_bridge;
-    if (!bridge)
-        return DATA_ACCESS_ERROR_TEMPORARILY_UNAVAILABLE;
-
-    int32_t rawValue;
-    switch (MmsValue_getType(value)) {
-        case MMS_BOOLEAN:
-            rawValue = MmsValue_getBoolean(value) ? 1 : 0;
-            break;
-        default:
-            rawValue = MmsValue_toInt32(value);
-            break;
-    }
-    bool scheduled = modbus_schedule_pending_write(bridge, ctx, dataAttribute, NULL, rawValue);
-
-    if (!scheduled)
-        return DATA_ACCESS_ERROR_TYPE_INCONSISTENT;
-
-    return DATA_ACCESS_ERROR_SUCCESS;
-}
+/* write handler path برای کنترل‌ها نیاز نیست؛ کنترل‌ها از مسیر setControlHandler می‌آیند */
 
 static CheckHandlerResult modbus_control_check_handler(ControlAction action, void* parameter,
                                                        MmsValue* ctlVal, bool test, bool interlockCheck)
@@ -288,7 +462,19 @@ static CheckHandlerResult modbus_control_check_handler(ControlAction action, voi
     (void)ctlVal;
     (void)test;
     (void)interlockCheck;
+
+    fprintf(stderr, "ℹ️  Modbus: control check handler invoked (select=%d)\n",
+            ControlAction_isSelect(action) ? 1 : 0);
     return CONTROL_ACCEPTED;
+}
+
+static void modbus_control_select_state_handler(ControlAction action, void* parameter,
+                                                bool isSelected, SelectStateChangedReason reason)
+{
+    (void)action;
+    (void)parameter;
+    (void)isSelected;
+    (void)reason;
 }
 
 static ControlHandlerResult modbus_control_operate_handler(ControlAction action,
@@ -297,7 +483,7 @@ static ControlHandlerResult modbus_control_operate_handler(ControlAction action,
                                                            bool test)
 {
     ServerCtx* ctx = (ServerCtx*)parameter;
-    if (!ctx || !ctx->modbus_bridge)
+    if (!ctx)
         return CONTROL_RESULT_FAILED;
 
     if (test)
@@ -306,11 +492,13 @@ static ControlHandlerResult modbus_control_operate_handler(ControlAction action,
     if (ControlAction_isSelect(action))
         return CONTROL_RESULT_OK;
 
-    DataObject* control_object = ControlAction_getControlObject(action);
+    ModelNode* control_node = (ModelNode*)ControlAction_getControlObject(action);
+    DataObject* control_object = modbus_resolve_control_node(control_node);
     if (!control_object)
         return CONTROL_RESULT_FAILED;
 
     ModbusBridge* bridge = ctx->modbus_bridge;
+    /* operate locally even if bridge is not active */
 
     int32_t rawValue;
     switch (MmsValue_getType(ctlVal)) {
@@ -322,13 +510,27 @@ static ControlHandlerResult modbus_control_operate_handler(ControlAction action,
             break;
     }
 
-    bool scheduled = modbus_schedule_pending_write(bridge, ctx, NULL, control_object, rawValue);
-    return scheduled ? CONTROL_RESULT_OK : CONTROL_RESULT_FAILED;
+    bool scheduled = false;
+    if (bridge)
+        scheduled = modbus_schedule_pending_write(bridge, ctx, NULL, control_object, rawValue);
+    if (!scheduled && bridge)
+        fprintf(stderr, "⚠️  Modbus: control operate scheduling failed\n");
+
+    char objRef[192];
+    modbus_debug_reference((ModelNode*)control_object, objRef, sizeof(objRef));
+    CTRL_LOG("[CMD] control_operate object=%s raw=%d scheduled=%d\n",
+            objRef, rawValue, scheduled ? 1 : 0);
+
+    modbus_reflect_control_value(ctx, control_object, rawValue);
+
+    fprintf(stderr, "ℹ️  Modbus: control operate accepted for %s value=%d\n",
+            objRef, rawValue);
+    return CONTROL_RESULT_OK;
 }
 
-static void modbus_configure_ctl_model(ModbusBridge* bridge, MapBinding* binding)
+static void modbus_configure_ctl_model(ServerCtx* ctx, MapBinding* binding)
 {
-    if (!bridge || !binding || !binding->control_object || !bridge->ctx || !bridge->ctx->server)
+    if (!ctx || !ctx->server || !binding || !binding->row)
         return;
 
     int desired = -1;
@@ -346,117 +548,111 @@ static void modbus_configure_ctl_model(ModbusBridge* bridge, MapBinding* binding
     if (desired < 0)
         return;
 
-    const char* dpcName = binding->row ? binding->row->do_name : NULL;
-    if (!dpcName || !*dpcName)
-        return;
-
-    ModelNode* lnNode = (ModelNode*)binding->control_object;
-    while (lnNode && ModelNode_getType(lnNode) != LogicalNodeModelType)
-        lnNode = ModelNode_getParent(lnNode);
-    if (!lnNode)
-        return;
-
-    ModelNode* cfNode = ModelNode_getChild(lnNode, "CF");
-    if (!cfNode) {
-        fprintf(stderr, "⚠️  Modbus: CF container missing for %s\n", binding->row->iec_path);
+    DataAttribute* ctlModelAttr = modbus_get_ctl_model_attribute(binding);
+    if (!ctlModelAttr) {
+        fprintf(stderr, "⚠️  Modbus: ctlModel not found for %s\n", binding->row ? binding->row->iec_path : "(unknown)");
         return;
     }
 
-    ModelNode* cfDpcNode = ModelNode_getChild(cfNode, dpcName);
-    if (!cfDpcNode) {
-        fprintf(stderr, "⚠️  Modbus: CF branch %s missing for %s\n", dpcName, binding->row->iec_path);
+    DataObject* controlObject = modbus_ensure_control_object(binding);
+    if (!controlObject) {
+        fprintf(stderr, "⚠️  Modbus: control object not resolved for %s\n",
+                binding->row ? binding->row->iec_path : "(unknown)");
         return;
     }
 
-    ModelNode* ctlModelNode = ModelNode_getChild(cfDpcNode, "ctlModel");
-    if (!ctlModelNode || ModelNode_getType(ctlModelNode) != DataAttributeModelType) {
-        fprintf(stderr, "⚠️  Modbus: ctlModel not found for %s\n", binding->row->iec_path);
+    int32_t currentVal = IedServer_getInt32AttributeValue(ctx->server, ctlModelAttr);
+    if (currentVal == desired)
         return;
-    }
 
-    DataAttribute* ctlModelAttr = (DataAttribute*)ctlModelNode;
-
-    IedServer_lockDataModel(bridge->ctx->server);
-    IedServer_updateInt32AttributeValue(bridge->ctx->server, ctlModelAttr, desired);
-    IedServer_unlockDataModel(bridge->ctx->server);
+    IedServer_lockDataModel(ctx->server);
+    IedServer_updateInt32AttributeValue(ctx->server, ctlModelAttr, desired);
+    IedServer_updateCtlModel(ctx->server, controlObject, (ControlModel)desired);
+    IedServer_unlockDataModel(ctx->server);
     fprintf(stderr, "ℹ️  Modbus: ctlModel for %s set to %d\n",
             binding->row->iec_path, desired);
 }
 
-static void modbus_register_control_handlers(ModbusBridge* bridge)
+static void modbus_register_control_handlers(ModbusBridge* bridge, ServerCtx* ctx)
 {
-    if (!bridge || !bridge->ctx || !bridge->ctx->server)
+    if (!ctx || !ctx->server)
         return;
-
-    ServerCtx* ctx = bridge->ctx;
 
     for (size_t i = 0; i < ctx->map_binding_count; ++i) {
         MapBinding* binding = &ctx->map_bindings[i];
         if (!binding->row || !binding->attribute)
             continue;
 
-        if (binding->write_handler_registered)
-            continue;
-
         if (strcasecmp(binding->row->fc, "CO") != 0)
             continue;
 
-        bool attr_registered = false;
+        DataObject* controlObject = modbus_ensure_control_object(binding);
+
         bool control_registered = false;
         for (size_t j = 0; j < i; ++j) {
             MapBinding* prev = &ctx->map_bindings[j];
-            if (prev->attribute == binding->attribute && prev->write_handler_registered) {
-                binding->write_handler_registered = true;
-                attr_registered = true;
-            }
-            if (prev->control_object == binding->control_object && prev->control_handler_registered) {
+            modbus_ensure_control_object(prev);
+            if (controlObject && prev->control_object == controlObject && prev->control_handler_registered) {
                 binding->control_handler_registered = true;
                 control_registered = true;
             }
-            if (attr_registered && control_registered)
+            if (control_registered)
                 break;
         }
 
-        if (!attr_registered) {
-            IedServer_handleWriteAccess(ctx->server, binding->attribute,
-                                        modbus_control_write_handler, ctx);
-            binding->write_handler_registered = true;
-        }
-
-        if (binding->control_object && !control_registered) {
-            IedServer_setPerformCheckHandler(ctx->server, binding->control_object,
+        if (controlObject && !control_registered) {
+            IedServer_setPerformCheckHandler(ctx->server, controlObject,
                                              modbus_control_check_handler, ctx);
-            IedServer_setControlHandler(ctx->server, binding->control_object,
+            IedServer_setControlHandler(ctx->server, controlObject,
                                         modbus_control_operate_handler, ctx);
+            IedServer_setSelectStateChangedHandler(ctx->server, controlObject,
+                                                   modbus_control_select_state_handler, ctx);
             binding->control_handler_registered = true;
-            modbus_configure_ctl_model(bridge, binding);
+            modbus_configure_ctl_model(ctx, binding);
+            fprintf(stderr, "ℹ️  Modbus: control handler registered for %s\n",
+                    binding->row->iec_path);
         }
     }
 
     for (size_t i = 0; i < ctx->map_binding_count; ++i) {
         MapBinding* binding = &ctx->map_bindings[i];
-        if (!binding->control_object || strcasecmp(binding->row->fc, "CO") != 0)
+        if (!binding->row || strcasecmp(binding->row->fc, "CO") != 0)
             continue;
 
-        ModelNode* cfNode = ModelNode_getChild((ModelNode*)binding->control_object, "CF");
-        if (!cfNode)
+        DataAttribute* ctlModelAttr = modbus_get_ctl_model_attribute(binding);
+        if (!ctlModelAttr)
             continue;
-
-        ModelNode* ctlModelNode = ModelNode_getChild(cfNode, "ctlModel");
-        if (!ctlModelNode || ModelNode_getType(ctlModelNode) != DataAttributeModelType)
-            continue;
-
-        DataAttribute* ctlModelAttr = (DataAttribute*)ctlModelNode;
 
         int32_t currentVal = IedServer_getInt32AttributeValue(ctx->server, ctlModelAttr);
 
         if (binding->row->cdc == CDC_DPC && currentVal != 4) {
-            modbus_configure_ctl_model(bridge, binding);
+            modbus_configure_ctl_model(ctx, binding);
         }
         else if (binding->row->cdc == CDC_SPC && currentVal != 1) {
-            modbus_configure_ctl_model(bridge, binding);
+            modbus_configure_ctl_model(ctx, binding);
         }
     }
+}
+
+void modbus_bridge_apply_control_models(ModbusBridge* bridge)
+{
+    if (!bridge || !bridge->ctx)
+        return;
+
+    for (size_t i = 0; i < bridge->ctx->map_binding_count; ++i) {
+        MapBinding* binding = &bridge->ctx->map_bindings[i];
+        if (!binding->row || strcasecmp(binding->row->fc, "CO") != 0)
+            continue;
+        modbus_configure_ctl_model(bridge->ctx, binding);
+    }
+}
+
+void modbus_install_control_handlers(ServerCtx* ctx)
+{
+    if (!ctx)
+        return;
+
+    modbus_register_control_handlers(ctx->modbus_bridge, ctx);
 }
 
 static speed_t baud_to_constant(int baudrate)
@@ -727,134 +923,52 @@ static void apply_bit_update_int64(bool bit_value, int bit_index, int64_t* targe
 
 static void apply_modbus_value(ModbusBridge* bridge, MapBinding* binding, uint16_t rawValue)
 {
-    ServerCtx* ctx = bridge->ctx;
-    DataAttribute* da = binding->attribute;
-    MapRow* row = binding->row;
-
-    if (!ctx || !ctx->server || !da)
+    if (!bridge || !bridge->ctx)
         return;
 
-    bool bitVal = (rawValue & 0x1) != 0;
+    modbus_update_binding_value(bridge->ctx, binding, rawValue);
+}
 
-    if (row->cdc == CDC_DPC) {
-        MapBinding* master = (binding->dpc_master) ? binding->dpc_master : binding;
-        IedServer_lockDataModel(ctx->server);
-
-        uint32_t current;
-        if (master->dpc_cache_valid) {
-            current = master->dpc_cached_value & 0x3;
-        } else {
-            current = 0;
-            MmsValue* existing = IedServer_getAttributeValue(ctx->server, da);
-            if (existing)
-                current = (uint32_t)(MmsValue_toInt32(existing) & 0x3);
-            master->dpc_cached_value = (uint8_t)(current & 0x3);
-            master->dpc_cache_valid = true;
-        }
-
-        if (row->bit_index >= 0) {
-            if (bitVal)
-                current |= (uint32_t)(1u << row->bit_index);
-            else
-                current &= ~(uint32_t)(1u << row->bit_index);
-        } else {
-            current = (uint32_t)(rawValue & 0x3);
-        }
-        master->dpc_cached_value = (uint8_t)(current & 0x3);
-        IedServer_updateDbposValue(ctx->server, da, (Dbpos)(master->dpc_cached_value));
-        IedServer_updateInt32AttributeValue(ctx->server, da, master->dpc_cached_value);
-        IedServer_unlockDataModel(ctx->server);
+static void modbus_reflect_control_value(ServerCtx* ctx,
+                                         DataObject* control_object,
+                                         int32_t rawValue)
+{
+    if (!ctx || !control_object || !ctx->map_bindings)
         return;
+
+    for (size_t i = 0; i < ctx->map_binding_count; ++i) {
+        MapBinding* binding = &ctx->map_bindings[i];
+        if (!binding->row || !binding->attribute)
+            continue;
+
+        if (strcasecmp(binding->row->fc, "ST") != 0)
+            continue;
+
+        DataObject* binding_control = modbus_ensure_control_object(binding);
+        if (binding_control != control_object)
+            continue;
+
+        uint16_t reflected = 0;
+
+        if (binding->row->bit_index >= 0) {
+            reflected = (uint16_t)((rawValue >> binding->row->bit_index) & 0x1);
+        } else {
+            switch (binding->row->cdc) {
+                case CDC_DPC:
+                    reflected = (uint16_t)(rawValue & 0x3);
+                    break;
+                case CDC_SPC:
+                case CDC_SPS:
+                    reflected = (rawValue != 0) ? 1u : 0u;
+                    break;
+                default:
+                    reflected = (uint16_t)rawValue;
+                    break;
+            }
+        }
+
+        modbus_update_binding_value(ctx, binding, reflected);
     }
-
-    IedServer_lockDataModel(ctx->server);
-    DataAttributeType type = DataAttribute_getType(da);
-
-    switch (type) {
-        case IEC61850_BOOLEAN: {
-            bool newVal = (row->bit_index >= 0) ? bitVal : (rawValue != 0);
-            IedServer_updateBooleanAttributeValue(ctx->server, da, newVal);
-            break;
-        }
-        case IEC61850_INT8:
-        case IEC61850_INT16:
-        case IEC61850_INT32:
-        case IEC61850_ENUMERATED: {
-            int32_t newVal;
-            if (row->bit_index >= 0) {
-                int32_t current = IedServer_getInt32AttributeValue(ctx->server, da);
-                if (bitVal)
-                    current |= (1 << row->bit_index);
-                else
-                    current &= ~(1 << row->bit_index);
-                newVal = current;
-            } else {
-                newVal = (int16_t)rawValue;
-            }
-            if (row->cdc == CDC_DPC && row->bit_index < 0) {
-                if (newVal >= 0 && newVal <= 3)
-                    IedServer_updateDbposValue(ctx->server, da, (Dbpos)newVal);
-                else
-                    IedServer_updateInt32AttributeValue(ctx->server, da, newVal);
-            } else {
-                IedServer_updateInt32AttributeValue(ctx->server, da, newVal);
-            }
-            break;
-        }
-        case IEC61850_INT64: {
-            int64_t newVal;
-            if (row->bit_index >= 0) {
-                int64_t current = IedServer_getInt64AttributeValue(ctx->server, da);
-                apply_bit_update_int64(bitVal, row->bit_index, &current);
-                newVal = current;
-            } else {
-                newVal = (int16_t)rawValue;
-            }
-            IedServer_updateInt64AttributeValue(ctx->server, da, newVal);
-            break;
-        }
-        case IEC61850_INT8U:
-        case IEC61850_INT16U:
-        case IEC61850_INT24U:
-        case IEC61850_INT32U: {
-            uint32_t newVal;
-            if (row->bit_index >= 0) {
-                uint32_t current = IedServer_getUInt32AttributeValue(ctx->server, da);
-                apply_bit_update_uint32(bitVal, row->bit_index, &current);
-                newVal = current;
-            } else {
-                newVal = rawValue;
-            }
-            IedServer_updateUnsignedAttributeValue(ctx->server, da, newVal);
-            break;
-        }
-        case IEC61850_GENERIC_BITSTRING: {
-            uint32_t current = IedServer_getBitStringAttributeValue(ctx->server, da);
-            if (row->bit_index >= 0)
-                apply_bit_update_uint32(bitVal, row->bit_index, &current);
-            else
-                current = rawValue;
-            IedServer_updateBitStringAttributeValue(ctx->server, da, current);
-            break;
-        }
-        case IEC61850_QUALITY: {
-            uint32_t current = IedServer_getBitStringAttributeValue(ctx->server, da);
-            if (row->bit_index >= 0)
-                apply_bit_update_uint32(bitVal, row->bit_index, &current);
-            else
-                current = rawValue;
-            IedServer_updateBitStringAttributeValue(ctx->server, da, current);
-            break;
-        }
-        default:
-            IedServer_unlockDataModel(ctx->server);
-            fprintf(stderr, "⚠️  Modbus: attribute type %d not supported for %s\n",
-                    type, row->iec_path);
-            binding->disabled = true;
-            return;
-    }
-
-    IedServer_unlockDataModel(ctx->server);
 }
 
 static void* modbus_thread_main(void* arg)
@@ -864,6 +978,8 @@ static void* modbus_thread_main(void* arg)
     unsigned sleep_us = bridge->poll_interval_ms * 1000;
 
     while (!bridge->stop_requested) {
+        modbus_bridge_apply_control_models(bridge);
+
         modbus_process_pending_writes(bridge);
 
         if (!ctx->map_bindings || ctx->map_binding_count == 0) {
@@ -961,7 +1077,7 @@ int modbus_bridge_init(ServerCtx* ctx)
     }
 
     ctx->modbus_bridge = bridge;
-    modbus_register_control_handlers(bridge);
+    modbus_register_control_handlers(bridge, ctx);
 
     if (pthread_create(&bridge->thread, NULL, modbus_thread_main, bridge) != 0) {
         fprintf(stderr, "❌ Modbus: failed to start polling thread: %s\n", strerror(errno));
