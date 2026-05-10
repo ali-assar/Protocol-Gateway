@@ -119,6 +119,7 @@ int main(int argc, char** argv)
         ctx.modbus_cfg.enabled = true;
     }
 
+
     // dump_model(ctx.model); // uncomment for debugging if you need to inspect the model tree
 
     int rc = start_server(&ctx, tcp_port);

@@ -23,6 +23,9 @@ typedef struct MapBinding {
     bool pending_write;
     uint16_t pending_value;
     uint32_t pending_write_failures;
+    bool pulse_active;
+    uint16_t pulse_reset_value;
+    uint64_t pulse_deadline_ms;
     bool write_handler_registered;
     DataObject* control_object;
     bool control_handler_registered;

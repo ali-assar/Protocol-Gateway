@@ -611,6 +611,23 @@ static void create_datasets(ServerCtx* ctx)
     icd_foreach_dataset(dataset_callback, ctx);
 }
 
+static const char* extract_dataset_name(const char* dsRef, char out[96])
+{
+    if (!dsRef || !*dsRef) {
+        out[0] = '\0';
+        return out;
+    }
+    /* If ref contains '$', dataset name is after the last '$' */
+    const char* lastDollar = strrchr(dsRef, '$');
+    if (lastDollar && *(lastDollar + 1)) {
+        snprintf(out, 96, "%s", lastDollar + 1);
+        return out;
+    }
+    /* Otherwise, assume it is already just the name */
+    snprintf(out, 96, "%s", dsRef);
+    return out;
+}
+
 static void report_callback(const ReportControlInfo* info, void* ctx)
 {
     if (!info || !ctx)
@@ -629,34 +646,49 @@ static void report_callback(const ReportControlInfo* info, void* ctx)
     if (!ln)
         return;
 
-    char datasetRef[256] = {0};
+    char dsName[96] = {0};
     const char* dataSetStr = NULL;
     if (info->dataSet[0]) {
-        if (strchr(info->dataSet, '/'))
-            snprintf(datasetRef, sizeof(datasetRef), "%s", info->dataSet);
+        /* libiec61850 RCB expects dataset name (LN-local); the stack will prefix LD/LN$ internally */
+        dataSetStr = extract_dataset_name(info->dataSet, dsName);
+    }
+
+    unsigned count = (info->rptEnabledMax > 0) ? info->rptEnabledMax : 1;
+
+    for (unsigned idx = 1; idx <= count; ++idx) {
+        char nameBuf[96];
+        char rptIdBuf[128];
+
+        if (count > 1)
+            snprintf(nameBuf, sizeof(nameBuf), "%s%02u", info->name, idx);
         else
-            snprintf(datasetRef, sizeof(datasetRef), "%s/%s$%s", ldName, lnName, info->dataSet);
-        dataSetStr = datasetRef;
+            snprintf(nameBuf, sizeof(nameBuf), "%s", info->name);
+
+        const char* rptIdStr = NULL;
+        if (info->rptId[0]) {
+            if (count > 1) {
+                snprintf(rptIdBuf, sizeof(rptIdBuf), "%s%02u", info->rptId, idx);
+                rptIdStr = rptIdBuf;
+            } else {
+                rptIdStr = info->rptId;
+            }
+        }
+
+        ReportControlBlock* rcb = ReportControlBlock_create(nameBuf,
+                                                            ln,
+                                                            rptIdStr,
+                                                            info->buffered ? true : false,
+                                                            dataSetStr,
+                                                            info->confRev,
+                                                            info->trgOps,
+                                                            info->optFields,
+                                                            info->bufTime,
+                                                            info->intgPd);
+        if (!rcb) {
+            fprintf(stderr, "❌ Failed to create ReportControlBlock %s\n", nameBuf);
+            continue;
+        }
     }
-
-    const char* rptIdStr = info->rptId[0] ? info->rptId : NULL;
-
-    ReportControlBlock* rcb = ReportControlBlock_create(info->name,
-                                                        ln,
-                                                        rptIdStr,
-                                                        info->buffered ? true : false,
-                                                        dataSetStr,
-                                                        info->confRev,
-                                                        info->trgOps,
-                                                        info->optFields,
-                                                        info->bufTime,
-                                                        info->intgPd);
-    if (!rcb) {
-        fprintf(stderr, "❌ Failed to create ReportControlBlock %s\n", info->name);
-        return;
-    }
-
-    (void)rcb; // suppress unused warning if no further customization
 }
 
 static void create_reports(ServerCtx* ctx)
@@ -795,6 +827,9 @@ int resolve_mapping_bindings(ServerCtx* ctx)
         binding->pending_write = false;
         binding->pending_value = 0;
         binding->pending_write_failures = 0;
+        binding->pulse_active = false;
+        binding->pulse_reset_value = 0;
+        binding->pulse_deadline_ms = 0;
         binding->write_handler_registered = false;
         binding->control_object = NULL;
         binding->control_handler_registered = false;

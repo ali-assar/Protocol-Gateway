@@ -1,10 +1,24 @@
-cat <<'EOF' > .gitignore
-# build outputs
-*.o
-*.log
+# Build outputs and logs
 iec61850_csv_server
+*.o
+*.a
+*.so
+*.log
+server.log
+dyn.log
 
-# editor backups / temp
+# Data/config and artifacts not intended for VCS
+*.cid
+*.csv
+*.xlsx
+*:Zone.Identifier
+config.json
+
+# Tools and docs (kept local)
+tools/
+docs/
+
+# Editors/OS junk
 *~
 *.swp
-EOF
+.DS_Store

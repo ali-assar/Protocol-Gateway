@@ -3,6 +3,7 @@
 #include "modbus_bridge.h"
 #include "model_iec.h"
 
+#include "iec61850_common.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -11,13 +12,22 @@
 #include <strings.h>
 #include <sys/select.h>
 #include <termios.h>
+#include <time.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include "mms_value.h"
 
-#define MODBUS_POLL_INTERVAL_MS 250
-#define MODBUS_RESPONSE_TIMEOUT_MS 150
-#define MODBUS_INTER_FRAME_DELAY_US 1500
+#define MODBUS_POLL_INTERVAL_MS 1000
+#define MODBUS_RESPONSE_TIMEOUT_MS 500
+/* Time between TX end and next bus activity (Modbus RTU T3.5 ~= 0.3ms @115200) */
+#ifndef MODBUS_INTER_FRAME_DELAY_US
+#define MODBUS_INTER_FRAME_DELAY_US 10000 //1800
+#endif
+/* Extra hold after tcdrain before switching DIR to RX (0 = disabled) */
+#ifndef MODBUS_CONTROL_PULSE_MS
+#define MODBUS_CONTROL_PULSE_MS 5000
+#endif
 #define MODBUS_MAX_CONSECUTIVE_FAILURES 20
 
 typedef struct ModbusBridge {
@@ -30,20 +40,62 @@ typedef struct ModbusBridge {
     pthread_mutex_t pending_mutex;
 } ModbusBridge;
 
+/* Forward declarations for helpers used throughout this file */
+static unsigned modbus_interframe_delay_us(const ModbusBridge* bridge);
+static unsigned modbus_tx_time_us(const ServerCtx* ctx, size_t nbytes);
+static uint64_t modbus_now_ms(void);
+static bool modbus_control_object_uses_dpc(const ServerCtx* ctx, DataObject* control_object);
+static bool modbus_dpc_command_is_on(int32_t rawValue);
+static bool modbus_resolve_pending_value(const MapBinding* binding, int32_t rawValue, uint16_t* out_value);
+static void modbus_schedule_pulse_reset_if_due(ModbusBridge* bridge, MapBinding* binding, uint64_t now_ms);
+static unsigned modbus_next_wakeup_us(ModbusBridge* bridge, unsigned default_sleep_us);
+
 #ifndef CTRL_LOG_ENABLED
 #define CTRL_LOG_ENABLED 0
 #endif
 #define CTRL_LOG(...) do { if (CTRL_LOG_ENABLED) fprintf(stderr, __VA_ARGS__); } while (0)
 
+/* Enable detailed serial IO logging */
+#ifndef MODBUS_IO_LOG_ENABLED
+#define MODBUS_IO_LOG_ENABLED 1
+#endif
+/* Only log RX by default; set to 1 to also log TX */
+#ifndef MODBUS_LOG_TX_ENABLED
+#define MODBUS_LOG_TX_ENABLED 0
+#endif
+
+static void modbus_log_frame(const char* dir, const uint8_t* buf, size_t len)
+{
+    if (!MODBUS_IO_LOG_ENABLED || !buf || !dir)
+        return;
+    struct timeval tv; gettimeofday(&tv, NULL);
+    fprintf(stderr, "[%s %ld.%03ld]", dir, (long)tv.tv_sec, (long)(tv.tv_usec/1000));
+    for (size_t i = 0; i < len; ++i)
+        fprintf(stderr, " %02X", buf[i]);
+    fputc('\n', stderr);
+}
+
+#define LOG_TX(buf,len) do { if (MODBUS_IO_LOG_ENABLED && MODBUS_LOG_TX_ENABLED) modbus_log_frame("TX", (buf), (len)); } while (0)
+
 static bool write_all(int fd, const uint8_t* buf, size_t len);
 static bool read_exact(int fd, uint8_t* buf, size_t len, int timeout_ms);
 
+static DataObject* modbus_ensure_control_object(MapBinding* binding);
 static void modbus_reflect_control_value(ServerCtx* ctx,
                                          DataObject* control_object,
                                          int32_t rawValue);
 static void apply_bit_update_uint32(bool bit_value, int bit_index, uint32_t* target);
 static void apply_bit_update_int64(bool bit_value, int bit_index, int64_t* target);
 static void modbus_debug_reference(ModelNode* node, char* buf, size_t len);
+
+typedef struct ModbusReadGroup {
+    size_t first_index;
+    size_t end_index;
+    MbType mb_type;
+    uint8_t unit;
+    uint16_t start_addr;
+    uint16_t quantity;
+} ModbusReadGroup;
 
 static uint16_t modbus_crc16(const uint8_t* data, size_t length)
 {
@@ -58,6 +110,248 @@ static uint16_t modbus_crc16(const uint8_t* data, size_t length)
         }
     }
     return crc;
+}
+
+static uint64_t modbus_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ((uint64_t)ts.tv_sec * 1000u) + (uint64_t)(ts.tv_nsec / 1000000u);
+}
+
+static bool modbus_control_object_uses_dpc(const ServerCtx* ctx, DataObject* control_object)
+{
+    if (!ctx || !control_object || !ctx->map_bindings)
+        return false;
+
+    for (size_t i = 0; i < ctx->map_binding_count; ++i) {
+        MapBinding* binding = &ctx->map_bindings[i];
+        if (!binding->row)
+            continue;
+        if (strcasecmp(binding->row->fc, "CO") != 0)
+            continue;
+        if (binding->row->cdc != CDC_DPC)
+            continue;
+        if (modbus_ensure_control_object(binding) == control_object)
+            return true;
+    }
+
+    return false;
+}
+
+static bool modbus_dpc_command_is_on(int32_t rawValue)
+{
+    switch (rawValue) {
+        case DBPOS_ON:
+            return true;
+        case DBPOS_OFF:
+            return false;
+        default:
+            return (rawValue != 0);
+    }
+}
+
+static bool modbus_resolve_pending_value(const MapBinding* binding, int32_t rawValue, uint16_t* out_value)
+{
+    if (!binding || !binding->row || !out_value)
+        return false;
+
+    switch (binding->row->mb_type) {
+        case MB_COIL:
+            if (binding->row->cdc == CDC_DPC && binding->row->bit_index >= 0) {
+                bool command_on = modbus_dpc_command_is_on(rawValue);
+
+                if (binding->row->bit_index == 0)
+                    *out_value = command_on ? 1u : 0u;
+                else if (binding->row->bit_index == 1)
+                    *out_value = command_on ? 0u : 1u;
+                else
+                    *out_value = 0u;
+            } else if (binding->row->cdc == CDC_SPC) {
+                *out_value = (rawValue != 0) ? 1u : 0u;
+            } else if (binding->row->bit_index >= 0) {
+                *out_value = (uint16_t)((rawValue >> binding->row->bit_index) & 0x1);
+            } else {
+                *out_value = (rawValue != 0) ? 1u : 0u;
+            }
+            return true;
+        case MB_HREG:
+            *out_value = (uint16_t)rawValue;
+            return true;
+        default:
+            return false;
+    }
+}
+
+static void modbus_schedule_pulse_reset_if_due(ModbusBridge* bridge, MapBinding* binding, uint64_t now_ms)
+{
+    if (!bridge || !binding)
+        return;
+
+    pthread_mutex_lock(&bridge->pending_mutex);
+    if (binding->pulse_active &&
+        now_ms >= binding->pulse_deadline_ms &&
+        !binding->pending_write) {
+        binding->pending_value = binding->pulse_reset_value;
+        binding->pending_write = true;
+        binding->pulse_active = false;
+        binding->pulse_deadline_ms = 0;
+    }
+    pthread_mutex_unlock(&bridge->pending_mutex);
+}
+
+static unsigned modbus_next_wakeup_us(ModbusBridge* bridge, unsigned default_sleep_us)
+{
+    if (!bridge || !bridge->ctx || !bridge->ctx->map_bindings)
+        return default_sleep_us;
+
+    uint64_t now_ms = modbus_now_ms();
+    uint64_t best_wait_us = default_sleep_us;
+
+    pthread_mutex_lock(&bridge->pending_mutex);
+    for (size_t i = 0; i < bridge->ctx->map_binding_count; ++i) {
+        const MapBinding* binding = &bridge->ctx->map_bindings[i];
+        if (!binding->pulse_active)
+            continue;
+
+        if (binding->pulse_deadline_ms <= now_ms) {
+            best_wait_us = 0;
+            break;
+        }
+
+        uint64_t wait_us = (binding->pulse_deadline_ms - now_ms) * 1000u;
+        if (wait_us < best_wait_us)
+            best_wait_us = wait_us;
+    }
+    pthread_mutex_unlock(&bridge->pending_mutex);
+
+    return (unsigned)best_wait_us;
+}
+
+static uint8_t modbus_read_function_for_type(MbType mb_type)
+{
+    switch (mb_type) {
+        case MB_COIL: return 0x01;
+        case MB_DI: return 0x02;
+        case MB_IREG: return 0x04;
+        case MB_HREG: return 0x03;
+        default: return 0x03;
+    }
+}
+
+static uint16_t modbus_max_read_quantity(MbType mb_type)
+{
+    switch (mb_type) {
+        case MB_COIL:
+        case MB_DI:
+            return 2000;
+        case MB_IREG:
+        case MB_HREG:
+            return 125;
+        default:
+            return 1;
+    }
+}
+
+static uint16_t modbus_row_zero_based_address(const MapRow* row)
+{
+    if (!row)
+        return 0;
+
+    return (row->mb_addr > 0) ? (uint16_t)(row->mb_addr - 1) : row->mb_addr;
+}
+
+static bool modbus_build_read_group(ServerCtx* ctx, size_t start_index, ModbusReadGroup* out_group)
+{
+    if (!ctx || !ctx->map_bindings || !out_group || start_index >= ctx->map_binding_count)
+        return false;
+
+    MapBinding* first = &ctx->map_bindings[start_index];
+    if (!first->row || !first->attribute || first->disabled)
+        return false;
+
+    const MapRow* first_row = first->row;
+    uint8_t unit = (first_row->mb_unit == 0) ? 1 : first_row->mb_unit;
+    uint16_t max_quantity = modbus_max_read_quantity(first_row->mb_type);
+    uint16_t start_addr = modbus_row_zero_based_address(first_row);
+    uint16_t last_addr = start_addr;
+    size_t end_index = start_index + 1;
+
+    while (end_index < ctx->map_binding_count) {
+        MapBinding* binding = &ctx->map_bindings[end_index];
+        if (!binding->row || !binding->attribute || binding->disabled)
+            break;
+
+        const MapRow* row = binding->row;
+        uint8_t row_unit = (row->mb_unit == 0) ? 1 : row->mb_unit;
+        if (row->mb_type != first_row->mb_type || row_unit != unit)
+            break;
+
+        uint16_t addr = modbus_row_zero_based_address(row);
+        if (addr < start_addr || addr > (uint16_t)(last_addr + 1))
+            break;
+
+        uint16_t candidate_last = (addr > last_addr) ? addr : last_addr;
+        uint32_t candidate_quantity = (uint32_t)candidate_last - start_addr + 1u;
+        if (candidate_quantity > max_quantity)
+            break;
+
+        last_addr = candidate_last;
+        end_index++;
+    }
+
+    out_group->first_index = start_index;
+    out_group->end_index = end_index;
+    out_group->mb_type = first_row->mb_type;
+    out_group->unit = unit;
+    out_group->start_addr = start_addr;
+    out_group->quantity = (uint16_t)(last_addr - start_addr + 1u);
+    return true;
+}
+
+/* Approximate time (in microseconds) to transmit N bytes on UART
+ * using current serial parameters (start + data + parity + stop bits).
+ * Estimated from the configured baud rate and framing. */
+static unsigned modbus_tx_time_us(const ServerCtx* ctx, size_t nbytes)
+{
+    if (!ctx || ctx->modbus_cfg.baudrate <= 0)
+        return 1000; /* fallback ~1ms */
+
+    int data_bits = (ctx->modbus_cfg.data_bits >= 7 && ctx->modbus_cfg.data_bits <= 8)
+                        ? ctx->modbus_cfg.data_bits : 8;
+    int stop_bits = (ctx->modbus_cfg.stop_bits == 2) ? 2 : 1;
+    int parity_bits = (ctx->modbus_cfg.parity == 'E' || ctx->modbus_cfg.parity == 'e' ||
+                       ctx->modbus_cfg.parity == 'O' || ctx->modbus_cfg.parity == 'o') ? 1 : 0;
+
+    int bits_per_char = 1 /* start */ + data_bits + parity_bits + stop_bits;
+    if (bits_per_char < 9) bits_per_char = 9; /* sane min */
+    unsigned long total_bits = (unsigned long)bits_per_char * (unsigned long)nbytes;
+    unsigned long base_us = (unsigned long)((1000000.0 * (double)total_bits) / (double)ctx->modbus_cfg.baudrate + 0.5);
+
+    /* Add a conservative safety margin to account for kernel buffering/timers */
+    unsigned margin_us = 300; /* tweak if needed */
+    return (unsigned)(base_us + margin_us);
+}
+
+/* Compute Modbus RTU T3.5 in microseconds based on baudrate.
+ * For baudrates > 19200 use fixed ~1.75ms, otherwise 3.5 character times. */
+static unsigned calc_t35_us_for_baud(int baud)
+{
+    if (baud <= 0)
+        baud = 9600;
+    if (baud > 19200)
+        return 1750; /* us */
+    /* 11 bits per character (1 start + 8 data + parity? + 1 stop).
+     * Use 11 as a good approximation. */
+    double char_us = (11.0 * 1000000.0) / (double)baud;
+    unsigned t35 = (unsigned)(3.5 * char_us + 0.5);
+    return t35;
+}
+
+static unsigned modbus_interframe_delay_us(const ModbusBridge* bridge)
+{
+    int baud = (bridge && bridge->ctx) ? bridge->ctx->modbus_cfg.baudrate : 9600;
+    return calc_t35_us_for_baud(baud);
 }
 
 static void modbus_debug_reference(ModelNode* node, char* buf, size_t len)
@@ -129,6 +423,7 @@ static bool modbus_schedule_pending_write(ModbusBridge* bridge,
         return false;
 
     bool scheduled = false;
+    uint64_t pulse_deadline_ms = modbus_now_ms() + MODBUS_CONTROL_PULSE_MS;
 
     pthread_mutex_lock(&bridge->pending_mutex);
     for (size_t i = 0; i < ctx->map_binding_count; ++i) {
@@ -147,23 +442,21 @@ static bool modbus_schedule_pending_write(ModbusBridge* bridge,
             continue;
 
         uint16_t pendingVal = 0;
-
-        switch (binding->row->mb_type) {
-            case MB_COIL:
-                if (binding->row->bit_index >= 0)
-                    pendingVal = (uint16_t)((rawValue >> binding->row->bit_index) & 0x1);
-                else
-                    pendingVal = (rawValue != 0) ? 1u : 0u;
-                break;
-            case MB_HREG:
-                pendingVal = (uint16_t)rawValue;
-                break;
-            default:
-                continue;
-        }
+        if (!modbus_resolve_pending_value(binding, rawValue, &pendingVal))
+            continue;
 
         binding->pending_value = pendingVal;
         binding->pending_write = true;
+        if (binding->row->mb_type == MB_COIL &&
+            (binding->row->cdc == CDC_SPC || binding->row->cdc == CDC_DPC)) {
+            binding->pulse_active = true;
+            binding->pulse_reset_value = 0;
+            binding->pulse_deadline_ms = pulse_deadline_ms;
+        } else {
+            binding->pulse_active = false;
+            binding->pulse_reset_value = 0;
+            binding->pulse_deadline_ms = 0;
+        }
         scheduled = true;
     }
     pthread_mutex_unlock(&bridge->pending_mutex);
@@ -215,17 +508,43 @@ static void modbus_update_binding_value(ServerCtx* ctx, MapBinding* binding, uin
     IedServer_lockDataModel(ctx->server);
     DataAttributeType type = DataAttribute_getType(da);
 
-    switch (type) {
-        case IEC61850_BOOLEAN: {
-            bool newVal = (row->bit_index >= 0) ? bitVal : (rawValue != 0);
-            IedServer_updateBooleanAttributeValue(ctx->server, da, newVal);
-            break;
-        }
-        case IEC61850_INT8:
-        case IEC61850_INT16:
-        case IEC61850_INT32:
-        case IEC61850_ENUMERATED: {
-            int32_t newVal;
+	    switch (type) {
+	        case IEC61850_BOOLEAN: {
+	            bool newVal = (row->bit_index >= 0) ? bitVal : (rawValue != 0);
+	            IedServer_updateBooleanAttributeValue(ctx->server, da, newVal);
+	            break;
+	        }
+	        case IEC61850_FLOAT32: {
+	            if (row->bit_index >= 0) {
+	                IedServer_unlockDataModel(ctx->server);
+	                fprintf(stderr, "⚠️  Modbus: bit-index mapping is not supported for FLOAT32 (%s)\n",
+	                        row->iec_path);
+	                binding->disabled = true;
+	                return;
+	            }
+	            IedServer_updateFloatAttributeValue(ctx->server, da, (float)rawValue);
+	            break;
+	        }
+	        case IEC61850_FLOAT64: {
+	            if (row->bit_index >= 0) {
+	                IedServer_unlockDataModel(ctx->server);
+	                fprintf(stderr, "⚠️  Modbus: bit-index mapping is not supported for FLOAT64 (%s)\n",
+	                        row->iec_path);
+	                binding->disabled = true;
+	                return;
+	            }
+	            MmsValue* mv = MmsValue_newDouble((double)rawValue);
+	            if (mv) {
+	                IedServer_updateAttributeValue(ctx->server, da, mv);
+	                MmsValue_delete(mv);
+	            }
+	            break;
+	        }
+	        case IEC61850_INT8:
+	        case IEC61850_INT16:
+	        case IEC61850_INT32:
+	        case IEC61850_ENUMERATED: {
+	            int32_t newVal;
             if (row->bit_index >= 0) {
                 int32_t current = IedServer_getInt32AttributeValue(ctx->server, da);
                 if (bitVal)
@@ -324,14 +643,17 @@ static bool modbus_write_coil(ModbusBridge* bridge, const MapBinding* binding, u
     adu[7] = (uint8_t)((crc >> 8) & 0xFF);
 
     tcflush(bridge->fd, TCIOFLUSH);
+    LOG_TX(adu, sizeof(adu));
     if (!write_all(bridge->fd, adu, sizeof(adu)))
         return false;
-
-    usleep(MODBUS_INTER_FRAME_DELAY_US);
+    /* Replace tcdrain + fixed hold with a computed UART TX time */
+    usleep(modbus_tx_time_us(bridge->ctx, sizeof(adu)));
+    usleep(modbus_interframe_delay_us(bridge));
 
     uint8_t resp[8];
     if (!read_exact(bridge->fd, resp, sizeof(resp), MODBUS_RESPONSE_TIMEOUT_MS))
         return false;
+    modbus_log_frame("RX", resp, sizeof(resp));
 
     if (resp[0] != unit || resp[1] != 0x05)
         return false;
@@ -367,14 +689,17 @@ static bool modbus_write_single_register(ModbusBridge* bridge, const MapBinding*
     adu[7] = (uint8_t)((crc >> 8) & 0xFF);
 
     tcflush(bridge->fd, TCIOFLUSH);
+    LOG_TX(adu, sizeof(adu));
     if (!write_all(bridge->fd, adu, sizeof(adu)))
         return false;
-
-    usleep(MODBUS_INTER_FRAME_DELAY_US);
+    /* Replace tcdrain + fixed hold with a computed UART TX time */
+    usleep(modbus_tx_time_us(bridge->ctx, sizeof(adu)));
+    usleep(modbus_interframe_delay_us(bridge));
 
     uint8_t resp[8];
     if (!read_exact(bridge->fd, resp, sizeof(resp), MODBUS_RESPONSE_TIMEOUT_MS))
         return false;
+    modbus_log_frame("RX", resp, sizeof(resp));
 
     if (resp[0] != unit || resp[1] != 0x06)
         return false;
@@ -395,11 +720,14 @@ static void modbus_process_pending_writes(ModbusBridge* bridge)
         return;
 
     ServerCtx* ctx = bridge->ctx;
+    uint64_t now_ms = modbus_now_ms();
 
     for (size_t i = 0; i < ctx->map_binding_count; ++i) {
         MapBinding* binding = &ctx->map_bindings[i];
         if (!binding->row)
             continue;
+
+        modbus_schedule_pulse_reset_if_due(bridge, binding, now_ms);
 
         bool should_write = false;
         uint16_t pending_value = 0;
@@ -501,13 +829,20 @@ static ControlHandlerResult modbus_control_operate_handler(ControlAction action,
     /* operate locally even if bridge is not active */
 
     int32_t rawValue;
-    switch (MmsValue_getType(ctlVal)) {
-        case MMS_BOOLEAN:
-            rawValue = MmsValue_getBoolean(ctlVal) ? 1 : 0;
-            break;
-        default:
-            rawValue = MmsValue_toInt32(ctlVal);
-            break;
+    if (modbus_control_object_uses_dpc(ctx, control_object)) {
+        if (MmsValue_getType(ctlVal) == MMS_BOOLEAN)
+            rawValue = MmsValue_getBoolean(ctlVal) ? DBPOS_ON : DBPOS_OFF;
+        else
+            rawValue = (int32_t)Dbpos_fromMmsValue(ctlVal);
+    } else {
+        switch (MmsValue_getType(ctlVal)) {
+            case MMS_BOOLEAN:
+                rawValue = MmsValue_getBoolean(ctlVal) ? 1 : 0;
+                break;
+            default:
+                rawValue = MmsValue_toInt32(ctlVal);
+                break;
+        }
     }
 
     bool scheduled = false;
@@ -837,6 +1172,18 @@ static bool read_modbus_response(int fd, uint8_t expected_unit, uint8_t expected
     if (!read_exact(fd, crc_buf, 2, MODBUS_RESPONSE_TIMEOUT_MS))
         return false;
 
+    if (MODBUS_IO_LOG_ENABLED) {
+        uint8_t frame[3 + 256 + 2];
+        size_t flen = 0;
+        frame[flen++] = header[0];
+        frame[flen++] = header[1];
+        frame[flen++] = header[2];
+        memcpy(&frame[flen], payload, byte_count); flen += byte_count;
+        frame[flen++] = crc_buf[0];
+        frame[flen++] = crc_buf[1];
+        modbus_log_frame("RX", frame, flen);
+    }
+
     uint8_t verify_buf[256];
     verify_buf[0] = header[0];
     verify_buf[1] = header[1];
@@ -855,51 +1202,57 @@ static bool read_modbus_response(int fd, uint8_t expected_unit, uint8_t expected
     return true;
 }
 
-static bool modbus_read_single(ModbusBridge* bridge, const MapBinding* binding, uint16_t* outValue)
+static bool modbus_read_range(ModbusBridge* bridge, MbType mb_type, uint8_t unit,
+                              uint16_t start_addr, uint16_t quantity, uint16_t* outValues)
 {
-    const MapRow* row = binding->row;
-    uint8_t unit = (row->mb_unit == 0) ? 1 : row->mb_unit;
-    uint8_t func = 0x03;
-    switch (row->mb_type) {
-        case MB_COIL: func = 0x01; break;
-        case MB_DI: func = 0x02; break;
-        case MB_IREG: func = 0x04; break;
-        case MB_HREG: func = 0x03; break;
-    }
+    if (!bridge || !outValues || quantity == 0)
+        return false;
 
-    uint16_t address = (row->mb_addr > 0) ? (uint16_t)(row->mb_addr - 1) : row->mb_addr;
+    uint8_t func = modbus_read_function_for_type(mb_type);
 
     uint8_t adu[8];
     adu[0] = unit;
     adu[1] = func;
-    adu[2] = (uint8_t)(address >> 8);
-    adu[3] = (uint8_t)(address & 0xFF);
-    adu[4] = 0x00;
-    adu[5] = 0x01; /* quantity = 1 */
+    adu[2] = (uint8_t)(start_addr >> 8);
+    adu[3] = (uint8_t)(start_addr & 0xFF);
+    adu[4] = (uint8_t)(quantity >> 8);
+    adu[5] = (uint8_t)(quantity & 0xFF);
     uint16_t crc = modbus_crc16(adu, 6);
     adu[6] = (uint8_t)(crc & 0xFF);
     adu[7] = (uint8_t)((crc >> 8) & 0xFF);
 
     tcflush(bridge->fd, TCIOFLUSH);
-
+    LOG_TX(adu, sizeof(adu));
     if (!write_all(bridge->fd, adu, sizeof(adu)))
         return false;
+    /* Replace tcdrain + fixed hold with a computed UART TX time */
+    usleep(modbus_tx_time_us(bridge->ctx, sizeof(adu)));
+    usleep(modbus_interframe_delay_us(bridge));
 
-    usleep(MODBUS_INTER_FRAME_DELAY_US);
-
-    uint8_t payload[8];
+    uint8_t payload[256];
     size_t payload_len = 0;
     if (!read_modbus_response(bridge->fd, unit, func, payload, sizeof(payload), &payload_len))
         return false;
 
     if (func == 0x01 || func == 0x02) {
-        if (payload_len < 1)
+        size_t expected_bytes = (size_t)((quantity + 7u) / 8u);
+        if (payload_len < expected_bytes)
             return false;
-        *outValue = (uint16_t)(payload[0] & 0x01);
+
+        for (uint16_t i = 0; i < quantity; ++i) {
+            size_t byte_index = i / 8u;
+            uint8_t bit_mask = (uint8_t)(1u << (i % 8u));
+            outValues[i] = (payload[byte_index] & bit_mask) ? 1u : 0u;
+        }
     } else {
-        if (payload_len < 2)
+        size_t expected_bytes = (size_t)quantity * 2u;
+        if (payload_len < expected_bytes)
             return false;
-        *outValue = (uint16_t)((payload[0] << 8) | payload[1]);
+
+        for (uint16_t i = 0; i < quantity; ++i) {
+            size_t offset = (size_t)i * 2u;
+            outValues[i] = (uint16_t)((payload[offset] << 8) | payload[offset + 1]);
+        }
     }
 
     return true;
@@ -975,7 +1328,7 @@ static void* modbus_thread_main(void* arg)
 {
     ModbusBridge* bridge = (ModbusBridge*)arg;
     ServerCtx* ctx = bridge->ctx;
-    unsigned sleep_us = bridge->poll_interval_ms * 1000;
+    unsigned default_sleep_us = bridge->poll_interval_ms * 1000;
 
     while (!bridge->stop_requested) {
         modbus_bridge_apply_control_models(bridge);
@@ -983,7 +1336,7 @@ static void* modbus_thread_main(void* arg)
         modbus_process_pending_writes(bridge);
 
         if (!ctx->map_bindings || ctx->map_binding_count == 0) {
-            usleep(sleep_us);
+            usleep(modbus_next_wakeup_us(bridge, default_sleep_us));
             continue;
         }
 
@@ -993,35 +1346,67 @@ static void* modbus_thread_main(void* arg)
                 binding->dpc_cache_valid = false;
         }
 
-        for (size_t i = 0; i < ctx->map_binding_count; ++i) {
+        for (size_t i = 0; i < ctx->map_binding_count;) {
             if (bridge->stop_requested)
                 break;
 
             MapBinding* binding = &ctx->map_bindings[i];
-            if (!binding->row || !binding->attribute || binding->disabled)
-                continue;
-
-            uint16_t value = 0;
-            if (!modbus_read_single(bridge, binding, &value)) {
-                binding->consecutive_failures++;
-                if (binding->consecutive_failures == 1 || binding->consecutive_failures == MODBUS_MAX_CONSECUTIVE_FAILURES)
-                    fprintf(stderr, "⚠️  Modbus: read failure for %s (count=%u)\n",
-                            binding->row->iec_path, binding->consecutive_failures);
-                if (binding->consecutive_failures >= MODBUS_MAX_CONSECUTIVE_FAILURES) {
-                    binding->disabled = true;
-                    fprintf(stderr, "⚠️  Modbus: disabling mapping %s after repeated failures\n",
-                            binding->row->iec_path);
-                }
-                usleep(MODBUS_INTER_FRAME_DELAY_US);
+            if (!binding->row || !binding->attribute || binding->disabled) {
+                i++;
                 continue;
             }
 
-            binding->consecutive_failures = 0;
-            apply_modbus_value(bridge, binding, value);
+            /* CO (control) mappings are polled too, since many devices
+             * expose ctlVal as readable coils for readback/state. */
+            ModbusReadGroup group;
+            if (!modbus_build_read_group(ctx, i, &group)) {
+                i++;
+                continue;
+            }
+
+            uint16_t* values = calloc(group.quantity, sizeof(uint16_t));
+            if (!values) {
+                fprintf(stderr, "❌ Modbus: OOM while allocating read buffer (qty=%u)\n", group.quantity);
+                break;
+            }
+
+            bool success = modbus_read_range(bridge, group.mb_type, group.unit,
+                                             group.start_addr, group.quantity, values);
+
+            for (size_t j = group.first_index; j < group.end_index; ++j) {
+                MapBinding* current = &ctx->map_bindings[j];
+                if (!current->row || !current->attribute || current->disabled)
+                    continue;
+
+                if (!success) {
+                    current->consecutive_failures++;
+                    if (current->consecutive_failures == 1 ||
+                        current->consecutive_failures == MODBUS_MAX_CONSECUTIVE_FAILURES) {
+                        fprintf(stderr, "⚠️  Modbus: read failure for %s (count=%u)\n",
+                                current->row->iec_path, current->consecutive_failures);
+                    }
+                    if (current->consecutive_failures >= MODBUS_MAX_CONSECUTIVE_FAILURES) {
+                        current->disabled = true;
+                        fprintf(stderr, "⚠️  Modbus: disabling mapping %s after repeated failures\n",
+                                current->row->iec_path);
+                    }
+                    continue;
+                }
+
+                current->consecutive_failures = 0;
+
+                uint16_t addr = modbus_row_zero_based_address(current->row);
+                uint16_t offset = (uint16_t)(addr - group.start_addr);
+                if (offset < group.quantity)
+                    apply_modbus_value(bridge, current, values[offset]);
+            }
+
+            free(values);
             usleep(MODBUS_INTER_FRAME_DELAY_US);
+            i = group.end_index;
         }
 
-        usleep(sleep_us);
+        usleep(modbus_next_wakeup_us(bridge, default_sleep_us));
     }
 
     return NULL;
