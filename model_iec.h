@@ -32,6 +32,13 @@ typedef struct MapBinding {
 } MapBinding;
 
 struct ModbusBridge;
+struct SpaBridge;
+
+typedef enum {
+    FIELD_BUS_NONE = 0,
+    FIELD_BUS_MODBUS,
+    FIELD_BUS_SPA,
+} FieldBus;
 
 typedef struct ServerCtx {
     IedModel* model;
@@ -55,9 +62,23 @@ typedef struct ServerCtx {
         bool enabled;
     } modbus_cfg;
     struct ModbusBridge* modbus_bridge;
+
+    FieldBus fieldbus;
+    struct {
+        char serial_path[128];
+        int baudrate;
+        int data_bits;
+        int stop_bits;
+        char parity;
+        bool enabled;
+    } spa_cfg;
+    struct SpaBridge* spa_bridge;
 } ServerCtx;
 
 int build_model_from_icd(ServerCtx* ctx);
 int start_server(ServerCtx* ctx, int tcp_port);
 int resolve_mapping_bindings(ServerCtx* ctx);
 void dump_model(IedModel* model); // optional debug helper
+
+void fieldbus_binding_apply_uint16(ServerCtx* ctx, MapBinding* binding, uint16_t rawValue);
+void fieldbus_binding_apply_ascii_value(ServerCtx* ctx, MapBinding* binding, const char* text);

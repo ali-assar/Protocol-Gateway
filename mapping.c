@@ -273,6 +273,7 @@ bool load_mapping_csv(const char* path, MapTable* out_tbl, char* errbuf, size_t 
             if (n >= 8) {
                 MapRow r = {0};
                 r.bit_index = -1;
+                r.backend = MAP_BACKEND_MODBUS;
                 snprintf(r.iec_path, sizeof(r.iec_path), "%s", tok[0]);
                 snprintf(r.fc, sizeof(r.fc), "%s", tok[1]);
                 r.cdc     = cdc_from(tok[2]);
@@ -300,6 +301,115 @@ bool load_mapping_csv(const char* path, MapTable* out_tbl, char* errbuf, size_t 
     out_tbl->rows = rows;
     out_tbl->count = cnt;
     return (cnt > 0);
+}
+
+bool load_spa_mapping_csv(const char* path, MapTable* out_tbl, char* errbuf, size_t errlen)
+{
+    memset(out_tbl, 0, sizeof(*out_tbl));
+
+    FILE* f = fopen(path, "rb");
+    if (!f) {
+        snprintf(errbuf, errlen, "cannot open file");
+        return false;
+    }
+
+    if (fseek(f, 0, SEEK_END) != 0) {
+        snprintf(errbuf, errlen, "fseek failed");
+        fclose(f);
+        return false;
+    }
+
+    long sz = ftell(f);
+    if (sz < 0) {
+        snprintf(errbuf, errlen, "ftell failed");
+        fclose(f);
+        return false;
+    }
+    rewind(f);
+
+    char* content = (char*)malloc((size_t)sz + 1);
+    if (!content) {
+        snprintf(errbuf, errlen, "oom");
+        fclose(f);
+        return false;
+    }
+
+    size_t read_bytes = fread(content, 1, (size_t)sz, f);
+    fclose(f);
+    content[read_bytes] = '\0';
+
+    size_t cap = 128, cnt = 0;
+    MapRow* rows = (MapRow*)calloc(cap, sizeof(MapRow));
+    if (!rows) {
+        free(content);
+        snprintf(errbuf, errlen, "oom");
+        return false;
+    }
+
+    char* line_save = NULL;
+    char* line = strtok_r(content, "\r\n", &line_save);
+    if (!line) {
+        snprintf(errbuf, errlen, "empty file");
+        free(content);
+        free(rows);
+        return false;
+    }
+
+    line = strtok_r(NULL, "\r\n", &line_save);
+
+    while (line) {
+        trim(line);
+        if (line[0] && line[0] != '#') {
+            char* tok[16] = {0};
+            int n = 0;
+            char* field_save = NULL;
+            for (char* field = strtok_r(line, ",", &field_save);
+                 field && n < (int)(sizeof(tok) / sizeof(tok[0]));
+                 field = strtok_r(NULL, ",", &field_save)) {
+                trim(field);
+                tok[n++] = field;
+            }
+
+            /* iec_path,fc,cdc,spa_slave_id,spa_channel,spa_category,spa_data_number,spa_cmd_open,spa_cmd_close,enabled,description */
+            if (n >= 11) {
+                MapRow r = {0};
+                r.bit_index = -1;
+                r.backend = MAP_BACKEND_SPA;
+                snprintf(r.iec_path, sizeof(r.iec_path), "%s", tok[0]);
+                snprintf(r.fc, sizeof(r.fc), "%s", tok[1]);
+                r.cdc = cdc_from(tok[2]);
+                r.spa_slave_id = (uint8_t)strtoul(tok[3], NULL, 0);
+                snprintf(r.spa_channel, sizeof(r.spa_channel), "%s", tok[4]);
+                snprintf(r.spa_category, sizeof(r.spa_category), "%s", tok[5]);
+                snprintf(r.spa_data_number, sizeof(r.spa_data_number), "%s", tok[6]);
+                snprintf(r.spa_cmd_open, sizeof(r.spa_cmd_open), "%s", tok[7]);
+                snprintf(r.spa_cmd_close, sizeof(r.spa_cmd_close), "%s", tok[8]);
+                r.enabled = (!strcasecmp(tok[9], "1") || !strcasecmp(tok[9], "true"));
+                snprintf(r.desc, sizeof(r.desc), "%s", tok[10]);
+
+                if (r.enabled && split_iec_path(&r) == 0) {
+                    if (cnt == cap) {
+                        cap *= 2;
+                        rows = (MapRow*)realloc(rows, cap * sizeof(MapRow));
+                    }
+                    rows[cnt++] = r;
+                }
+            }
+        }
+
+        line = strtok_r(NULL, "\r\n", &line_save);
+    }
+
+    free(content);
+
+    if (cnt == 0) {
+        free(rows);
+        rows = NULL;
+    }
+
+    out_tbl->rows = rows;
+    out_tbl->count = cnt;
+    return true;
 }
 
 void free_mapping(MapTable* t){

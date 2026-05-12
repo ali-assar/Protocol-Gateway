@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 #include "icd_parser.h"
@@ -16,10 +17,29 @@
 
 #define DEFAULT_PORT 102
 
+static void print_usage(const char* prog)
+{
+    fprintf(stderr,
+            "Usage: %s <model.cid> [tcp_port] [options]\n"
+            "  --ied NAME           Logical IED name filter\n"
+            "  --ap ACCESSPOINT     Access point name\n"
+            "  --fieldbus modbus|spa   Field serial protocol (default: modbus). Only one active.\n"
+            "  --map CSV            Modbus IEC memory map (with --fieldbus modbus)\n"
+            "  --map-spa CSV        SPA IEC memory map (with --fieldbus spa)\n"
+            "  --serial TTY         RS-485 serial device (used by the selected fieldbus)\n"
+            "  Modbus serial defaults: 115200 8N1\n"
+            "  SPA serial defaults:    9600 7E1 (override with --spa-baud / --spa-parity / ...)\n"
+            "  --spa-baud N\n"
+            "  --spa-parity E|N|O\n"
+            "  --spa-data-bits 7|8\n"
+            "  --spa-stop-bits 1|2\n",
+            prog);
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "Usage: %s <model.cid> [tcp_port] [--ied NAME] [--ap ACCESSPOINT] [--map CSV] [--serial TTY]\n", argv[0]);
+        print_usage(argv[0]);
         return 1;
     }
 
@@ -35,7 +55,14 @@ int main(int argc, char** argv)
     const char* ied_name = NULL;
     const char* ap_name = NULL;
     const char* map_path = NULL;
+    const char* map_spa_path = NULL;
     const char* serial_path = NULL;
+    const char* fieldbus_opt = "modbus";
+    int spa_baud = 9600;
+    int spa_data_bits = 7;
+    int spa_stop_bits = 1;
+    char spa_parity = 'E';
+
     while (argi < argc) {
         if (strcmp(argv[argi], "--ied") == 0) {
             if (argi + 1 >= argc) {
@@ -61,6 +88,14 @@ int main(int argc, char** argv)
             map_path = argv[argi + 1];
             argi += 2;
         }
+        else if (strcmp(argv[argi], "--map-spa") == 0) {
+            if (argi + 1 >= argc) {
+                fprintf(stderr, "Missing value for --map-spa\n");
+                return 1;
+            }
+            map_spa_path = argv[argi + 1];
+            argi += 2;
+        }
         else if (strcmp(argv[argi], "--serial") == 0) {
             if (argi + 1 >= argc) {
                 fprintf(stderr, "Missing value for --serial\n");
@@ -69,10 +104,86 @@ int main(int argc, char** argv)
             serial_path = argv[argi + 1];
             argi += 2;
         }
+        else if (strcmp(argv[argi], "--fieldbus") == 0) {
+            if (argi + 1 >= argc) {
+                fprintf(stderr, "Missing value for --fieldbus\n");
+                return 1;
+            }
+            fieldbus_opt = argv[argi + 1];
+            argi += 2;
+        }
+        else if (strcmp(argv[argi], "--spa-baud") == 0) {
+            if (argi + 1 >= argc) {
+                fprintf(stderr, "Missing value for --spa-baud\n");
+                return 1;
+            }
+            spa_baud = (int)strtol(argv[argi + 1], NULL, 10);
+            argi += 2;
+        }
+        else if (strcmp(argv[argi], "--spa-parity") == 0) {
+            if (argi + 1 >= argc) {
+                fprintf(stderr, "Missing value for --spa-parity\n");
+                return 1;
+            }
+            const char* p = argv[argi + 1];
+            if (!p[0] || p[1] != '\0') {
+                fprintf(stderr, "--spa-parity must be a single character E, N, or O\n");
+                return 1;
+            }
+            spa_parity = p[0];
+            argi += 2;
+        }
+        else if (strcmp(argv[argi], "--spa-data-bits") == 0) {
+            if (argi + 1 >= argc) {
+                fprintf(stderr, "Missing value for --spa-data-bits\n");
+                return 1;
+            }
+            spa_data_bits = (int)strtol(argv[argi + 1], NULL, 10);
+            argi += 2;
+        }
+        else if (strcmp(argv[argi], "--spa-stop-bits") == 0) {
+            if (argi + 1 >= argc) {
+                fprintf(stderr, "Missing value for --spa-stop-bits\n");
+                return 1;
+            }
+            spa_stop_bits = (int)strtol(argv[argi + 1], NULL, 10);
+            argi += 2;
+        }
         else {
             fprintf(stderr, "Unknown argument: %s\n", argv[argi]);
+            print_usage(argv[0]);
             return 1;
         }
+    }
+
+    FieldBus fb;
+    if (!strcasecmp(fieldbus_opt, "modbus"))
+        fb = FIELD_BUS_MODBUS;
+    else if (!strcasecmp(fieldbus_opt, "spa"))
+        fb = FIELD_BUS_SPA;
+    else {
+        fprintf(stderr, "Invalid --fieldbus '%s' (use modbus or spa)\n", fieldbus_opt);
+        return 1;
+    }
+
+    if (map_path && map_spa_path) {
+        fprintf(stderr, "Use either --map (Modbus) or --map-spa (SPA), not both.\n");
+        return 1;
+    }
+
+    if (fb == FIELD_BUS_MODBUS && map_spa_path) {
+        fprintf(stderr, "Modbus fieldbus selected; use --map for the Modbus CSV, not --map-spa.\n");
+        return 1;
+    }
+
+    if (fb == FIELD_BUS_SPA && map_path) {
+        fprintf(stderr, "SPA fieldbus selected; use --map-spa for the SPA CSV, not --map.\n");
+        return 1;
+    }
+
+    if (fb == FIELD_BUS_SPA && !map_spa_path) {
+        fprintf(stderr, "SPA fieldbus requires --map-spa <file>\n");
+        return 1;
     }
 
     if (ied_name)
@@ -84,21 +195,36 @@ int main(int argc, char** argv)
     }
 
     ServerCtx ctx = {0};
+    ctx.fieldbus = fb;
+
     if (build_model_from_icd(&ctx) != 0) {
         fprintf(stderr, "❌ Failed to build model from ICD\n");
         return 4;
     }
 
-    if (map_path) {
+    if (fb == FIELD_BUS_MODBUS && map_path) {
         char errbuf[128] = {0};
         if (!load_mapping_csv(map_path, &ctx.mapping, errbuf, sizeof(errbuf))) {
-            fprintf(stderr, "❌ Failed to load mapping CSV '%s': %s\n", map_path, errbuf[0] ? errbuf : "unknown error");
+            fprintf(stderr, "❌ Failed to load mapping CSV '%s': %s\n", map_path,
+                    errbuf[0] ? errbuf : "unknown error");
             free_mapping(&ctx.mapping);
             return 5;
         }
         ctx.mapping_loaded = true;
         snprintf(ctx.mapping_source, sizeof(ctx.mapping_source), "%s", map_path);
-        printf("Loaded mapping CSV '%s' with %zu entries\n", map_path, ctx.mapping.count);
+        printf("Loaded Modbus mapping CSV '%s' with %zu entries\n", map_path, ctx.mapping.count);
+    }
+    else if (fb == FIELD_BUS_SPA && map_spa_path) {
+        char errbuf[128] = {0};
+        if (!load_spa_mapping_csv(map_spa_path, &ctx.mapping, errbuf, sizeof(errbuf))) {
+            fprintf(stderr, "❌ Failed to load SPA mapping CSV '%s': %s\n", map_spa_path,
+                    errbuf[0] ? errbuf : "unknown error");
+            free_mapping(&ctx.mapping);
+            return 5;
+        }
+        ctx.mapping_loaded = true;
+        snprintf(ctx.mapping_source, sizeof(ctx.mapping_source), "%s", map_spa_path);
+        printf("Loaded SPA mapping CSV '%s' with %zu entries\n", map_spa_path, ctx.mapping.count);
     }
 
     if (ctx.mapping_loaded) {
@@ -114,9 +240,21 @@ int main(int argc, char** argv)
     ctx.modbus_cfg.data_bits = 8;
     ctx.modbus_cfg.stop_bits = 1;
     ctx.modbus_cfg.parity = 'N';
+
+    ctx.spa_cfg.baudrate = spa_baud;
+    ctx.spa_cfg.data_bits = spa_data_bits;
+    ctx.spa_cfg.stop_bits = spa_stop_bits;
+    ctx.spa_cfg.parity = spa_parity;
+
     if (serial_path) {
-        snprintf(ctx.modbus_cfg.serial_path, sizeof(ctx.modbus_cfg.serial_path), "%s", serial_path);
-        ctx.modbus_cfg.enabled = true;
+        if (fb == FIELD_BUS_MODBUS) {
+            snprintf(ctx.modbus_cfg.serial_path, sizeof(ctx.modbus_cfg.serial_path), "%s", serial_path);
+            ctx.modbus_cfg.enabled = true;
+        }
+        else {
+            snprintf(ctx.spa_cfg.serial_path, sizeof(ctx.spa_cfg.serial_path), "%s", serial_path);
+            ctx.spa_cfg.enabled = true;
+        }
     }
 
 

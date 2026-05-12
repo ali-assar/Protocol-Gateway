@@ -84,8 +84,6 @@ static DataObject* modbus_ensure_control_object(MapBinding* binding);
 static void modbus_reflect_control_value(ServerCtx* ctx,
                                          DataObject* control_object,
                                          int32_t rawValue);
-static void apply_bit_update_uint32(bool bit_value, int bit_index, uint32_t* target);
-static void apply_bit_update_int64(bool bit_value, int bit_index, int64_t* target);
 static void modbus_debug_reference(ModelNode* node, char* buf, size_t len);
 
 typedef struct ModbusReadGroup {
@@ -127,6 +125,8 @@ static bool modbus_control_object_uses_dpc(const ServerCtx* ctx, DataObject* con
     for (size_t i = 0; i < ctx->map_binding_count; ++i) {
         MapBinding* binding = &ctx->map_bindings[i];
         if (!binding->row)
+            continue;
+        if (binding->row->backend != MAP_BACKEND_MODBUS)
             continue;
         if (strcasecmp(binding->row->fc, "CO") != 0)
             continue;
@@ -271,6 +271,9 @@ static bool modbus_build_read_group(ServerCtx* ctx, size_t start_index, ModbusRe
         return false;
 
     const MapRow* first_row = first->row;
+    if (first_row->backend != MAP_BACKEND_MODBUS)
+        return false;
+
     uint8_t unit = (first_row->mb_unit == 0) ? 1 : first_row->mb_unit;
     uint16_t max_quantity = modbus_max_read_quantity(first_row->mb_type);
     uint16_t start_addr = modbus_row_zero_based_address(first_row);
@@ -283,6 +286,8 @@ static bool modbus_build_read_group(ServerCtx* ctx, size_t start_index, ModbusRe
             break;
 
         const MapRow* row = binding->row;
+        if (row->backend != MAP_BACKEND_MODBUS)
+            break;
         uint8_t row_unit = (row->mb_unit == 0) ? 1 : row->mb_unit;
         if (row->mb_type != first_row->mb_type || row_unit != unit)
             break;
@@ -430,6 +435,8 @@ static bool modbus_schedule_pending_write(ModbusBridge* bridge,
         MapBinding* binding = &ctx->map_bindings[i];
         if (!binding->row || !binding->attribute)
             continue;
+        if (binding->row->backend != MAP_BACKEND_MODBUS)
+            continue;
 
         if (strcasecmp(binding->row->fc, "CO") != 0)
             continue;
@@ -466,159 +473,7 @@ static bool modbus_schedule_pending_write(ModbusBridge* bridge,
 
 static void modbus_update_binding_value(ServerCtx* ctx, MapBinding* binding, uint16_t rawValue)
 {
-    if (!ctx || !ctx->server || !binding || !binding->attribute || !binding->row)
-        return;
-
-    MapRow* row = binding->row;
-    DataAttribute* da = binding->attribute;
-
-    bool bitVal = (rawValue & 0x1) != 0;
-
-    if (row->cdc == CDC_DPC) {
-        MapBinding* master = (binding->dpc_master) ? binding->dpc_master : binding;
-        IedServer_lockDataModel(ctx->server);
-
-        uint32_t current;
-        if (master->dpc_cache_valid) {
-            current = master->dpc_cached_value & 0x3;
-        } else {
-            current = 0;
-            MmsValue* existing = IedServer_getAttributeValue(ctx->server, da);
-            if (existing)
-                current = (uint32_t)(MmsValue_toInt32(existing) & 0x3);
-            master->dpc_cached_value = (uint8_t)(current & 0x3);
-            master->dpc_cache_valid = true;
-        }
-
-        if (row->bit_index >= 0) {
-            if (bitVal)
-                current |= (uint32_t)(1u << row->bit_index);
-            else
-                current &= ~(uint32_t)(1u << row->bit_index);
-        } else {
-            current = (uint32_t)(rawValue & 0x3);
-        }
-        master->dpc_cached_value = (uint8_t)(current & 0x3);
-        IedServer_updateDbposValue(ctx->server, da, (Dbpos)(master->dpc_cached_value));
-        IedServer_updateInt32AttributeValue(ctx->server, da, master->dpc_cached_value);
-        IedServer_unlockDataModel(ctx->server);
-        return;
-    }
-
-    IedServer_lockDataModel(ctx->server);
-    DataAttributeType type = DataAttribute_getType(da);
-
-	    switch (type) {
-	        case IEC61850_BOOLEAN: {
-	            bool newVal = (row->bit_index >= 0) ? bitVal : (rawValue != 0);
-	            IedServer_updateBooleanAttributeValue(ctx->server, da, newVal);
-	            break;
-	        }
-	        case IEC61850_FLOAT32: {
-	            if (row->bit_index >= 0) {
-	                IedServer_unlockDataModel(ctx->server);
-	                fprintf(stderr, "⚠️  Modbus: bit-index mapping is not supported for FLOAT32 (%s)\n",
-	                        row->iec_path);
-	                binding->disabled = true;
-	                return;
-	            }
-	            IedServer_updateFloatAttributeValue(ctx->server, da, (float)rawValue);
-	            break;
-	        }
-	        case IEC61850_FLOAT64: {
-	            if (row->bit_index >= 0) {
-	                IedServer_unlockDataModel(ctx->server);
-	                fprintf(stderr, "⚠️  Modbus: bit-index mapping is not supported for FLOAT64 (%s)\n",
-	                        row->iec_path);
-	                binding->disabled = true;
-	                return;
-	            }
-	            MmsValue* mv = MmsValue_newDouble((double)rawValue);
-	            if (mv) {
-	                IedServer_updateAttributeValue(ctx->server, da, mv);
-	                MmsValue_delete(mv);
-	            }
-	            break;
-	        }
-	        case IEC61850_INT8:
-	        case IEC61850_INT16:
-	        case IEC61850_INT32:
-	        case IEC61850_ENUMERATED: {
-	            int32_t newVal;
-            if (row->bit_index >= 0) {
-                int32_t current = IedServer_getInt32AttributeValue(ctx->server, da);
-                if (bitVal)
-                    current |= (1 << row->bit_index);
-                else
-                    current &= ~(1 << row->bit_index);
-                newVal = current;
-            } else {
-                newVal = (int16_t)rawValue;
-            }
-            if (row->cdc == CDC_DPC && row->bit_index < 0) {
-                if (newVal >= 0 && newVal <= 3)
-                    IedServer_updateDbposValue(ctx->server, da, (Dbpos)newVal);
-                else
-                    IedServer_updateInt32AttributeValue(ctx->server, da, newVal);
-            } else {
-                IedServer_updateInt32AttributeValue(ctx->server, da, newVal);
-            }
-            break;
-        }
-        case IEC61850_INT64: {
-            int64_t newVal;
-            if (row->bit_index >= 0) {
-                int64_t current = IedServer_getInt64AttributeValue(ctx->server, da);
-                apply_bit_update_int64(bitVal, row->bit_index, &current);
-                newVal = current;
-            } else {
-                newVal = rawValue;
-            }
-            IedServer_updateInt64AttributeValue(ctx->server, da, newVal);
-            break;
-        }
-        case IEC61850_INT8U:
-        case IEC61850_INT16U:
-        case IEC61850_INT24U:
-        case IEC61850_INT32U: {
-            uint32_t newVal;
-            if (row->bit_index >= 0) {
-                uint32_t current = IedServer_getUInt32AttributeValue(ctx->server, da);
-                apply_bit_update_uint32(bitVal, row->bit_index, &current);
-                newVal = current;
-            } else {
-                newVal = rawValue;
-            }
-            IedServer_updateUnsignedAttributeValue(ctx->server, da, newVal);
-            break;
-        }
-        case IEC61850_GENERIC_BITSTRING: {
-            uint32_t current = IedServer_getBitStringAttributeValue(ctx->server, da);
-            if (row->bit_index >= 0)
-                apply_bit_update_uint32(bitVal, row->bit_index, &current);
-            else
-                current = rawValue;
-            IedServer_updateBitStringAttributeValue(ctx->server, da, current);
-            break;
-        }
-        case IEC61850_QUALITY: {
-            uint32_t current = IedServer_getBitStringAttributeValue(ctx->server, da);
-            if (row->bit_index >= 0)
-                apply_bit_update_uint32(bitVal, row->bit_index, &current);
-            else
-                current = rawValue;
-            IedServer_updateBitStringAttributeValue(ctx->server, da, current);
-            break;
-        }
-        default:
-            IedServer_unlockDataModel(ctx->server);
-            fprintf(stderr, "⚠️  Modbus: attribute type %d not supported for %s\n",
-                    type, row->iec_path);
-            binding->disabled = true;
-            return;
-    }
-
-    IedServer_unlockDataModel(ctx->server);
+    fieldbus_binding_apply_uint16(ctx, binding, rawValue);
 }
 
 static bool modbus_write_coil(ModbusBridge* bridge, const MapBinding* binding, uint16_t value)
@@ -724,7 +579,7 @@ static void modbus_process_pending_writes(ModbusBridge* bridge)
 
     for (size_t i = 0; i < ctx->map_binding_count; ++i) {
         MapBinding* binding = &ctx->map_bindings[i];
-        if (!binding->row)
+        if (!binding->row || binding->row->backend != MAP_BACKEND_MODBUS)
             continue;
 
         modbus_schedule_pulse_reset_if_due(bridge, binding, now_ms);
@@ -917,6 +772,8 @@ static void modbus_register_control_handlers(ModbusBridge* bridge, ServerCtx* ct
         MapBinding* binding = &ctx->map_bindings[i];
         if (!binding->row || !binding->attribute)
             continue;
+        if (binding->row->backend != MAP_BACKEND_MODBUS)
+            continue;
 
         if (strcasecmp(binding->row->fc, "CO") != 0)
             continue;
@@ -951,7 +808,8 @@ static void modbus_register_control_handlers(ModbusBridge* bridge, ServerCtx* ct
 
     for (size_t i = 0; i < ctx->map_binding_count; ++i) {
         MapBinding* binding = &ctx->map_bindings[i];
-        if (!binding->row || strcasecmp(binding->row->fc, "CO") != 0)
+        if (!binding->row || binding->row->backend != MAP_BACKEND_MODBUS ||
+            strcasecmp(binding->row->fc, "CO") != 0)
             continue;
 
         DataAttribute* ctlModelAttr = modbus_get_ctl_model_attribute(binding);
@@ -1256,22 +1114,6 @@ static bool modbus_read_range(ModbusBridge* bridge, MbType mb_type, uint8_t unit
     }
 
     return true;
-}
-
-static void apply_bit_update_uint32(bool bit_value, int bit_index, uint32_t* target)
-{
-    if (bit_value)
-        *target |= (uint32_t)(1u << bit_index);
-    else
-        *target &= ~(uint32_t)(1u << bit_index);
-}
-
-static void apply_bit_update_int64(bool bit_value, int bit_index, int64_t* target)
-{
-    if (bit_value)
-        *target |= (int64_t)1 << bit_index;
-    else
-        *target &= ~((int64_t)1 << bit_index);
 }
 
 static void apply_modbus_value(ModbusBridge* bridge, MapBinding* binding, uint16_t rawValue)

@@ -1,94 +1,147 @@
 # aSIM IEC 61850 Dynamic Server
 
 ## Overview
-This project builds a **dynamic IEC 61850 server** based on an SCL/ICD file. The
-primary goal is to ingest an ICD description, construct the logical device /
-logical node hierarchy at runtime, and expose an MMS server that behaves like
-the original device. The code is written in C and uses the
-[`libiec61850`](https://www.mz-automation.de) SDK.
 
-## Key Features
-- 📦 **ICD-driven model creation** (`icd_parser.c`, `model_iec.c`) – logical
-  devices, logical nodes, data objects, data attributes, datasets, and report
-  control blocks are created dynamically from the SCL file.
-- 🧾 **Report Control Blocks** – buffered and unbuffered RCBs are parsed and
-  created so that tools such as IEDScout can subscribe to dataset reports.
-- 🔁 **Runtime MMS server** (`start_server`) – exposes the generated model over
-  the standard 61850 MMS interface. Multiple ICDs can be loaded by selecting
-  `--ied` and `--ap` on the command line.
-- 🔌 **Online Modbus bridge** (`mapping.c`, `modbus_bridge.c`) – CSV mapping
-  files are parsed and bound to live IEC 61850 data attribute handles. A
-  background thread polls Modbus RTU (coils, discrete inputs, input registers)
-  over RS-485 and pushes the values into the MMS server in real time. Contiguous
-  addresses are read in batches to reduce Modbus traffic.
-- 🧪 **Test plan** (`docs/report_test_plan.md`) – step-by-step instructions for
-  enabling datasets, activating reports, and validating triggers using the SDK
-  sample client or IEDScout.
+This project builds a **dynamic IEC 61850 MMS server** from an SCL / ICD file: logical devices, logical nodes, data attributes, datasets, and report control blocks are instantiated at runtime to mirror the described IED. Field-bus bridges optionally attach to **one** RS-485 serial backend at a time—either **Modbus RTU** (`modbus_bridge.c`) or **ABB-style SPA ASCII** (`spa_bridge.c`, `spa_protocol.c`)—and push or pull mapped `DataAttribute` values as in the ICD. Modbus and SPA cannot share the same serial port concurrently; select the backend with `--fieldbus`.
 
-## Project Structure
+## What was added (SPA / fieldbus selection)
+
+- **SPA protocol layer in C** (`spa_protocol.c`, `spa_protocol.h`): framing aligned with the *spa-gl* Go reference (literal `:XX` on many lines; XOR checksum helper for time-sync style packets).
+- **`--fieldbus modbus|spa`**: default `modbus`; SPA mode requires **`--map-spa`** (not `--map`).
+- **`spa_bridge.c`**: pthread worker, SPA-specific `termios` (defaults **9600 7E1**), periodic reads for mapped points and optional **CO** writes using `spa_cmd_open` / `spa_cmd_close`.
+- **SPA IEC memory map CSV** parsed by `load_spa_mapping_csv()` in `mapping.c`; template file **`spa_iec_memory_map_template.csv`** for operators.
+- **ABB documentation**: semantics (channels, categories, data numbers) come from the **relay / protocol manual**, e.g. **1MRK 511 306-UEN** and **1MRK 511 396-UEN** (*670 Series 2.0 IEC SPA Communication Protocol Manual*). Channel tables are device-specific—not defined by this gateway.
+- Short architecture notes: **`docs/SPA_BRIDGE.md`**.
+
+## Project structure
+
 ```
-├── main.c                 # CLI entry point, builds model & starts server
-├── model_iec.c/.h         # Dynamic model builder and MMS server wrapper
-├── icd_parser.c/.h        # XML parser for ICD/SCL (libxml2 based)
-├── mapping.c/.h           # CSV mapping loader for IEC→Modbus links
+├── main.c                   # CLI: ICD load, mapping load, start MMS server
+├── model_iec.c/.h           # Dynamic model + `start_server`
+├── icd_parser.c/.h          # SCL / ICD XML (libxml2)
+├── mapping.c/.h             # Modbus CSV + SPA CSV → unified `MapRow`
+├── modbus_bridge.c/.h       # Modbus RTU thread
+├── spa_protocol.c/.h        # SPA ASCII helpers
+├── spa_bridge.c/.h            # SPA serial thread + control hooks
+├── spa_iec_memory_map_template.csv
 ├── docs/report_test_plan.md
-└── README.md              # You are here
+├── docs/SPA_BRIDGE.md
+└── README.md
 ```
 
 ## Building
+
+Run from this directory (or `make -C /path/to/dyn-io-server`):
+
 ```bash
+make              # same as `make native` — host **gcc**, binary `iec61850_csv_server`
+make help         # targets and IECSDK hints
+```
+
+If the linker reports **`cannot find -liec61850`**, install a **host** (x86_64) build of the library — the bundled tree under **`third_party/libiec61850`** is the upstream CMake project:
+
+```bash
+make libiec61850-host    # cmake Release build, install to ~/libiec61850-sdk
 make
 ```
+
+Requires **`cmake`**. Override install prefix: **`make libiec61850-host IECSDK_INSTALL_HOST=/usr/local`** (then **`make IECSDK=/usr/local`**).
+
 Prerequisites:
-- `libiec61850` SDK (headers + libraries)
-- `libxml2`, `jansson`, `pthread`
 
-Edit the `Makefile` if your SDK paths differ.
+- **`libiec61850`** (headers + libs): **`IECSDK`** defaults to `$(HOME)/libiec61850-sdk`. You still need a **host** **`libiec61850.so`** (or `.a`): install/build one under **`IECSDK/lib`**, or rely on **`/usr/local/lib`** / **`/usr/lib/x86_64-linux-gnu`** (Makefile adds those `-L` paths when the SDK lib dir has no library). Override with **`make IECSDK=/prefix`**.
+- **`libxml2`**, **`jansson`**, **`pthread`**, **`zlib`**.
 
-## Running a Server
+**Native Ubuntu test build** always uses **`CC_NATIVE`** (default **`gcc`**).
+
+
+
+
+## Running
+
+### Modbus (default)
+
 ```bash
 ./iec61850_csv_server <ICD file> [tcp_port] \
+    --fieldbus modbus \
     [--ied NAME] [--ap ACCESSPOINT] \
-    [--map mapping.csv] [--serial /dev/ttyS2]
+    [--map mapping.csv] \
+    [--serial /dev/ttyUSB0]
 
-# Example
 ./iec61850_csv_server DemoIED.cid 15000 \
     --ied DemoIED --ap S1 \
     --map DemoIED.csv \
-    --serial /dev/ttyS2
+    --serial /dev/ttyUSB0
 ```
-The optional `--ied` / `--ap` filters limit parsing to one device inside a
-larger SCL file. Supplying `--map` loads the Modbus CSV, resolves each entry
-against the dynamic IEC model, and enables polling. The `--serial` option starts
-the Modbus bridge on the given RS-485 port (non-blocking, 115200-8-N-1).
 
-Polling cadence defaults to 1000 ms; adjust `MODBUS_POLL_INTERVAL_MS` in
-`modbus_bridge.c` to tune it for your deployment.
+Modbus serial defaults: **115200 8N1** (see `main.c` / `modbus_bridge.c`).
 
-### CSV Expectations
-- Columns: `iec_path,fc,cdc,modbus_type,modbus_address,modbus_device_id,enabled,description`
-- Supported `modbus_type`: `coil`, `discrete_input`, `input_register`, `holding_register`
-- Use `.bitN` suffixes to map individual bits of SPC/DPC values to coils or
-  discrete inputs (e.g. `Pos.stVal.bit0`, `Pos.stVal.bit1`).
-- `FLOAT32`/`FLOAT64` IEC attributes (e.g. `mag.f`) are currently updated by casting the polled Modbus register value to float/double (single-register numeric source).
+### SPA
 
-## Testing Reports
-Follow `docs/report_test_plan.md` for a detailed walkthrough. In short:
-1. Start the server (choose a port >=102 if running as non-root).
-2. Use the SDK sample client or IEDScout to enable the desired RCB
-   (e.g. `brcbRelayDin`).
-3. Modify the dataset members (either programmatically or via IEDScout) and
-   observe generated reports.
+```bash
+./iec61850_csv_server <ICD file> [tcp_port] \
+    --fieldbus spa \
+    [--ied NAME] [--ap ACCESSPOINT] \
+    --map-spa spa_mapping.csv \
+    [--serial /dev/ttyUSB0] \
+    [--spa-baud 9600] [--spa-parity E] [--spa-data-bits 7] [--spa-stop-bits 1]
+```
 
-## Modbus Bridge Roadmap
-- ✅ CSV rows are resolved to live MMS attributes; Modbus coils/inputs/registers
-  are polled cyclically and update the IEC 61850 cache (triggering reports).
-- ✅ Contiguous Modbus addresses are batched into range reads during polling.
-- ⏭️ Planned next steps:
-  - add write-back for control operations (FC=CO) to Modbus coils/registers;
-  - support multi-register analog values (INT32, FLOAT32) with scaling;
-  - expose configurable polling intervals and diagnostics (per-point status).
+SPA serial defaults: **9600 baud, 7 data bits, even parity, 1 stop bit** (`7E1`). Override with **`--spa-baud`**, **`--spa-parity`** (`E`/`N`/`O`), **`--spa-data-bits`**, **`--spa-stop-bits`**.
+
+### CLI flags (reference)
+
+| Flag | Meaning |
+|------|---------|
+| `<model.cid>` | Required ICD/CID path |
+| `[tcp_port]` | MMS TCP port (default **102**; use **≥102** when not root) |
+| `--ied`, `--ap` | Select IED / access point inside a multi-IED SCL file |
+| `--fieldbus modbus\|spa` | Active serial protocol (default **modbus**) |
+| `--map` | Modbus mapping CSV (`--fieldbus modbus`) |
+| `--map-spa` | SPA mapping CSV (**required** for `--fieldbus spa`) |
+| `--serial` | Serial device path; enables the selected bridge |
+| `--spa-baud`, `--spa-parity`, `--spa-data-bits`, `--spa-stop-bits` | SPA line parameters only |
+
+Conflicting combinations are rejected (e.g. **`--map`** together with **`--map-spa`**, or **`--fieldbus spa`** with **`--map`**).
+
+Polling intervals are defined in `modbus_bridge.c` (`MODBUS_POLL_INTERVAL_MS`) and `spa_bridge.c` (`SPA_POLL_INTERVAL_MS`).
+
+## Mapping files
+
+### Modbus CSV
+
+Columns:
+
+`iec_path,fc,cdc,modbus_type,modbus_address,modbus_device_id,enabled,description`
+
+- **`modbus_type`**: `COIL`, `DISCRETE_INPUT`, `INPUT_REGISTER`, `HOLDING_REGISTER`
+- Use **`.bitN`** on `iec_path` for per-bit SPC/DPC mapping where applicable.
+
+### SPA CSV
+
+Columns:
+
+`iec_path,fc,cdc,spa_slave_id,spa_channel,spa_category,spa_data_number,spa_cmd_open,spa_cmd_close,enabled,description`
+
+- **`spa_slave_id`**: 1–254
+- **`spa_channel`**, **`spa_category`**, **`spa_data_number`**: strings as used on the wire (e.g. channel `120`, category `V`, data number `1`)
+- **`spa_cmd_open` / `spa_cmd_close`**: optional command-type digits for **`FC=CO`** rows (`>idW…` template)
+- Lines starting with **`#`** are treated as comments (ignored by `load_spa_mapping_csv`)
+
+Start from **`spa_iec_memory_map_template.csv`**. Interpret channel/category/data numbers using the **relay manual** / SPA protocol PDF—not this repository.
+
+## Troubleshooting
+
+- **Only one bridge** may use the serial port; pick **`--fieldbus`** accordingly.
+- **`Permission denied` on `/dev/tty*`**: add user to `dialout` or adjust device permissions.
+- **MMS port 102** typically requires root; use e.g. **15000** for unprivileged tests.
+- Reports / RCB validation: **`docs/report_test_plan.md`**.
+
+## Test plan
+
+See **`docs/report_test_plan.md`** for buffered/unbuffered reports and client checks.
 
 ## Credits
+
 - Author: **Kiarash Mebadi** <kiyarash.mebadi@gmail.com>
 - Company: **Azarakhsh Maham Shargh**

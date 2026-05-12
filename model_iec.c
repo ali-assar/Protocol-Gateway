@@ -22,7 +22,9 @@
 #include "iec61850_server.h"
 #include "iec61850_dynamic_model.h"
 #include "iec61850_model.h"
+#include "mms_value.h"
 #include "modbus_bridge.h"
+#include "spa_bridge.h"
 
 typedef struct {
     char path[128];
@@ -657,7 +659,7 @@ static void report_callback(const ReportControlInfo* info, void* ctx)
 
     for (unsigned idx = 1; idx <= count; ++idx) {
         char nameBuf[96];
-        char rptIdBuf[128];
+        char rptIdBuf[160];
 
         if (count > 1)
             snprintf(nameBuf, sizeof(nameBuf), "%s%02u", info->name, idx);
@@ -724,6 +726,256 @@ int build_model_from_icd(ServerCtx* ctx)
     fprintf(stdout, "ICD build summary: logical-nodes=%zu\n", lnCtx.lnCount);
 
     return 0;
+}
+
+static void fb_apply_bit_uint32(bool bit_value, int bit_index, uint32_t* target)
+{
+    if (bit_value)
+        *target |= (uint32_t)(1u << bit_index);
+    else
+        *target &= ~(uint32_t)(1u << bit_index);
+}
+
+static void fb_apply_bit_int64(bool bit_value, int bit_index, int64_t* target)
+{
+    if (bit_value)
+        *target |= (int64_t)1 << bit_index;
+    else
+        *target &= ~((int64_t)1 << bit_index);
+}
+
+void fieldbus_binding_apply_uint16(ServerCtx* ctx, MapBinding* binding, uint16_t rawValue)
+{
+    if (!ctx || !ctx->server || !binding || !binding->attribute || !binding->row)
+        return;
+
+    MapRow* row = binding->row;
+    DataAttribute* da = binding->attribute;
+
+    bool bitVal = (rawValue & 0x1) != 0;
+
+    if (row->cdc == CDC_DPC) {
+        MapBinding* master = (binding->dpc_master) ? binding->dpc_master : binding;
+        IedServer_lockDataModel(ctx->server);
+
+        uint32_t current;
+        if (master->dpc_cache_valid) {
+            current = master->dpc_cached_value & 0x3;
+        } else {
+            current = 0;
+            MmsValue* existing = IedServer_getAttributeValue(ctx->server, da);
+            if (existing)
+                current = (uint32_t)(MmsValue_toInt32(existing) & 0x3);
+            master->dpc_cached_value = (uint8_t)(current & 0x3);
+            master->dpc_cache_valid = true;
+        }
+
+        if (row->bit_index >= 0) {
+            if (bitVal)
+                current |= (uint32_t)(1u << row->bit_index);
+            else
+                current &= ~(uint32_t)(1u << row->bit_index);
+        } else {
+            current = (uint32_t)(rawValue & 0x3);
+        }
+        master->dpc_cached_value = (uint8_t)(current & 0x3);
+        IedServer_updateDbposValue(ctx->server, da, (Dbpos)(master->dpc_cached_value));
+        IedServer_updateInt32AttributeValue(ctx->server, da, master->dpc_cached_value);
+        IedServer_unlockDataModel(ctx->server);
+        return;
+    }
+
+    IedServer_lockDataModel(ctx->server);
+    DataAttributeType type = DataAttribute_getType(da);
+
+    switch (type) {
+        case IEC61850_BOOLEAN: {
+            bool newVal = (row->bit_index >= 0) ? bitVal : (rawValue != 0);
+            IedServer_updateBooleanAttributeValue(ctx->server, da, newVal);
+            break;
+        }
+        case IEC61850_FLOAT32: {
+            if (row->bit_index >= 0) {
+                IedServer_unlockDataModel(ctx->server);
+                fprintf(stderr, "⚠️  Fieldbus: bit-index mapping is not supported for FLOAT32 (%s)\n",
+                        row->iec_path);
+                binding->disabled = true;
+                return;
+            }
+            IedServer_updateFloatAttributeValue(ctx->server, da, (float)rawValue);
+            break;
+        }
+        case IEC61850_FLOAT64: {
+            if (row->bit_index >= 0) {
+                IedServer_unlockDataModel(ctx->server);
+                fprintf(stderr, "⚠️  Fieldbus: bit-index mapping is not supported for FLOAT64 (%s)\n",
+                        row->iec_path);
+                binding->disabled = true;
+                return;
+            }
+            {
+                MmsValue* mv = MmsValue_newDouble((double)rawValue);
+                if (mv) {
+                    IedServer_updateAttributeValue(ctx->server, da, mv);
+                    MmsValue_delete(mv);
+                }
+            }
+            break;
+        }
+        case IEC61850_INT8:
+        case IEC61850_INT16:
+        case IEC61850_INT32:
+        case IEC61850_ENUMERATED: {
+            int32_t newVal;
+            if (row->bit_index >= 0) {
+                int32_t current = IedServer_getInt32AttributeValue(ctx->server, da);
+                if (bitVal)
+                    current |= (1 << row->bit_index);
+                else
+                    current &= ~(1 << row->bit_index);
+                newVal = current;
+            } else {
+                newVal = (int16_t)rawValue;
+            }
+            if (row->cdc == CDC_DPC && row->bit_index < 0) {
+                if (newVal >= 0 && newVal <= 3)
+                    IedServer_updateDbposValue(ctx->server, da, (Dbpos)newVal);
+                else
+                    IedServer_updateInt32AttributeValue(ctx->server, da, newVal);
+            } else {
+                IedServer_updateInt32AttributeValue(ctx->server, da, newVal);
+            }
+            break;
+        }
+        case IEC61850_INT64: {
+            int64_t newVal;
+            if (row->bit_index >= 0) {
+                int64_t current = IedServer_getInt64AttributeValue(ctx->server, da);
+                fb_apply_bit_int64(bitVal, row->bit_index, &current);
+                newVal = current;
+            } else {
+                newVal = rawValue;
+            }
+            IedServer_updateInt64AttributeValue(ctx->server, da, newVal);
+            break;
+        }
+        case IEC61850_INT8U:
+        case IEC61850_INT16U:
+        case IEC61850_INT24U:
+        case IEC61850_INT32U: {
+            uint32_t newVal;
+            if (row->bit_index >= 0) {
+                uint32_t current = IedServer_getUInt32AttributeValue(ctx->server, da);
+                fb_apply_bit_uint32(bitVal, row->bit_index, &current);
+                newVal = current;
+            } else {
+                newVal = rawValue;
+            }
+            IedServer_updateUnsignedAttributeValue(ctx->server, da, newVal);
+            break;
+        }
+        case IEC61850_GENERIC_BITSTRING: {
+            uint32_t current = IedServer_getBitStringAttributeValue(ctx->server, da);
+            if (row->bit_index >= 0)
+                fb_apply_bit_uint32(bitVal, row->bit_index, &current);
+            else
+                current = rawValue;
+            IedServer_updateBitStringAttributeValue(ctx->server, da, current);
+            break;
+        }
+        case IEC61850_QUALITY: {
+            uint32_t current = IedServer_getBitStringAttributeValue(ctx->server, da);
+            if (row->bit_index >= 0)
+                fb_apply_bit_uint32(bitVal, row->bit_index, &current);
+            else
+                current = rawValue;
+            IedServer_updateBitStringAttributeValue(ctx->server, da, current);
+            break;
+        }
+        default:
+            IedServer_unlockDataModel(ctx->server);
+            fprintf(stderr, "⚠️  Fieldbus: attribute type %d not supported for %s\n",
+                    type, row->iec_path);
+            binding->disabled = true;
+            return;
+    }
+
+    IedServer_unlockDataModel(ctx->server);
+}
+
+static void fb_trim_cpy(char* dst, size_t dstsz, const char* src)
+{
+    if (!dst || dstsz == 0)
+        return;
+    dst[0] = '\0';
+    if (!src)
+        return;
+    while (*src && isspace((unsigned char)*src))
+        src++;
+    size_t len = strlen(src);
+    while (len > 0 && isspace((unsigned char)src[len - 1]))
+        len--;
+    size_t n = len < dstsz - 1 ? len : dstsz - 1;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+void fieldbus_binding_apply_ascii_value(ServerCtx* ctx, MapBinding* binding, const char* text)
+{
+    if (!ctx || !binding || !binding->row || !binding->attribute || !text)
+        return;
+
+    char tmp[64];
+    fb_trim_cpy(tmp, sizeof(tmp), text);
+    if (!tmp[0])
+        return;
+
+    MapRow* row = binding->row;
+    DataAttribute* da = binding->attribute;
+    DataAttributeType type = DataAttribute_getType(da);
+
+    /* Floating-point measurements from SPA ASCII */
+    if (type == IEC61850_FLOAT32 || type == IEC61850_FLOAT64) {
+        char* end = NULL;
+        double dv = strtod(tmp, &end);
+        if (end == tmp) {
+            fprintf(stderr, "⚠️  SPA: non-numeric text '%s' for %s\n", tmp, row->iec_path);
+            return;
+        }
+        IedServer_lockDataModel(ctx->server);
+        if (type == IEC61850_FLOAT32)
+            IedServer_updateFloatAttributeValue(ctx->server, da, (float)dv);
+        else {
+            MmsValue* mv = MmsValue_newDouble(dv);
+            if (mv) {
+                IedServer_updateAttributeValue(ctx->server, da, mv);
+                MmsValue_delete(mv);
+            }
+        }
+        IedServer_unlockDataModel(ctx->server);
+        return;
+    }
+
+    /* Integer / enum-style */
+    char* end = NULL;
+    long lv = strtol(tmp, &end, 0);
+    if (end == tmp) {
+        if (!strcasecmp(tmp, "true") || !strcasecmp(tmp, "on"))
+            lv = 1;
+        else if (!strcasecmp(tmp, "false") || !strcasecmp(tmp, "off"))
+            lv = 0;
+        else {
+            fprintf(stderr, "⚠️  SPA: cannot parse '%s' for %s\n", tmp, row->iec_path);
+            return;
+        }
+    }
+
+    if (lv < 0)
+        lv = 0;
+    if (lv > 65535)
+        lv = 65535;
+
+    fieldbus_binding_apply_uint16(ctx, binding, (uint16_t)lv);
 }
 
 static DataAttribute* resolve_attribute_for_row(ServerCtx* ctx, MapRow* row)
@@ -871,7 +1123,7 @@ int resolve_mapping_bindings(ServerCtx* ctx)
     if (resolved == 0) {
         free(ctx->map_bindings);
         ctx->map_bindings = NULL;
-        fprintf(stderr, "⚠️  no mapping entries resolved; Modbus bridge will be idle\n");
+        fprintf(stderr, "⚠️  no mapping entries resolved; fieldbus bridge will be idle\n");
         return 0;
     }
 
@@ -900,13 +1152,22 @@ int start_server(ServerCtx* ctx, int tcp_port) {
         return -1;
     }
 
-    if (ctx->modbus_cfg.enabled) {
+    if (ctx->fieldbus == FIELD_BUS_MODBUS && ctx->modbus_cfg.enabled) {
         if (modbus_bridge_init(ctx) != 0) {
             fprintf(stderr, "⚠️  Modbus bridge initialization failed; continuing without Modbus polling\n");
             ctx->modbus_cfg.enabled = false;
         }
         else if (ctx->modbus_bridge) {
             modbus_bridge_apply_control_models(ctx->modbus_bridge);
+        }
+    }
+    else if (ctx->fieldbus == FIELD_BUS_SPA && ctx->spa_cfg.enabled) {
+        if (spa_bridge_init(ctx) != 0) {
+            fprintf(stderr, "⚠️  SPA bridge initialization failed; continuing without SPA polling\n");
+            ctx->spa_cfg.enabled = false;
+        }
+        else if (ctx->spa_bridge) {
+            spa_bridge_apply_control_models(ctx->spa_bridge);
         }
     }
 
@@ -917,6 +1178,7 @@ int start_server(ServerCtx* ctx, int tcp_port) {
         usleep(50 * 1000);
     }
     modbus_bridge_shutdown(ctx);
+    spa_bridge_shutdown(ctx);
     return 0;
 }
 

@@ -1,39 +1,110 @@
 CC      ?= gcc
 CFLAGS  := -O2 -Wall -std=c11
 EXTRA_CFLAGS ?=
-IECSDK  ?= $(HOME)/libiec61850-sdk
-
-
-INCLUDES := -I$(IECSDK)/include
-LIBS     := -L$(IECSDK)/lib -liec61850 -ljansson -lxml2 -lpthread -lz
 EXTRA_LDFLAGS ?=
 
+# Project root for relative paths. Use `make` / `make -C /path/to/dyn-io-server` (paths with
+# spaces are OK). Do not use `lastword $(MAKEFILE_LIST)` for paths — it breaks on spaces in dir names.
+PROJECT_DIR := $(CURDIR)
+
+CC_NATIVE ?= gcc
+
+
+# libiec61850 install prefix (expects include/ + lib/ with host .so/.a for `make native`).
+# Override: make IECSDK=/your/prefix
+IECSDK ?= $(HOME)/libiec61850-sdk
+ifeq ($(wildcard $(IECSDK)/include/iec61850_server.h),)
+  IECSDK_TRY := /usr/local
+  ifneq ($(wildcard $(IECSDK_TRY)/include/iec61850_server.h),)
+    IECSDK := $(IECSDK_TRY)
+  else
+    IECSDK_TRY := $(PROJECT_DIR)/third_party/libiec61850/build/install
+    ifneq ($(wildcard $(IECSDK_TRY)/include/iec61850_server.h),)
+      IECSDK := $(IECSDK_TRY)
+    endif
+  endif
+endif
+
+IEC61850_INC_SRC := $(PROJECT_DIR)/third_party/libiec61850/src/iec61850/inc
+
+
+# Quote paths so gcc sees one argument when CURDIR or IECSDK contains spaces.
+INCLUDES := -I"$(IECSDK)/include"
+ifeq ($(wildcard $(IECSDK)/include/iec61850_server.h),)
+  INCLUDES += -I"$(IEC61850_INC_SRC)"
+endif
+
+LIBS := -L"$(IECSDK)/lib"
+ifeq ($(wildcard $(IECSDK)/lib/libiec61850.so),)
+  ifeq ($(wildcard $(IECSDK)/lib/libiec61850.a),)
+    LIBS += -L/usr/local/lib -L/usr/lib/x86_64-linux-gnu
+  endif
+endif
+LIBS += -liec61850 -ljansson -lxml2 -lpthread -lz
+
 INCLUDES += -I/usr/include/libxml2
-BIN      := iec61850_csv_server
 
-SRC      := main.c mapping.c model_iec.c icd_parser.c modbus_bridge.c
+BIN          := iec61850_csv_server
 
-OUT_DIR  ?= build
-OBJ      := $(patsubst %.c,$(OUT_DIR)/%.o,$(SRC))
+SRC := main.c mapping.c model_iec.c icd_parser.c modbus_bridge.c spa_protocol.c spa_bridge.c
+
+OUT_DIR   ?= build
+OBJ       := $(patsubst %.c,$(OUT_DIR)/%.o,$(SRC))
 SRC_NOXML := $(filter-out icd_parser.c,$(SRC))
 OBJ_NOXML := $(patsubst %.c,$(OUT_DIR)/%.o,$(SRC_NOXML))
 
-all: $(BIN)
+.PHONY: all native libiec61850-host help clean objs objs-noxml
+
+all: native
+
+native: $(BIN)
+
+help:
+	@echo "dyn-io-server — libiec61850 IECSDK=$(IECSDK)"
+	@echo ""
+	@echo "  make / make native     Host build with $(CC_NATIVE) (Ubuntu x86_64 test binary: $(BIN))"
+	@echo "                         Link: -L \$${IECSDK}/lib; if empty, also /usr/local/lib + x86_64-linux-gnu."
+	@echo ""
+	@echo ""
+	@echo "  make IECSDK=/prefix    Force libiec61850 install prefix."
+	@echo "  make CC_NATIVE=clang   Use another host compiler."
+	@echo ""
+	@echo "  Link error -liec61850 on Ubuntu? Build & install host library first:"
+	@echo '    make libiec61850-host    # installs libiec61850 into ~/libiec61850-sdk'
+	@echo "    make"
+
+# Build bundled libiec61850 for the **host** (x86_64) and install so -liec61850 resolves.
+LIBIEC61850_ROOT := $(PROJECT_DIR)/third_party/libiec61850
+LIBIEC61850_BUILD_HOST := $(LIBIEC61850_ROOT)/build-host
+IECSDK_INSTALL_HOST ?= $(HOME)/libiec61850-sdk
+
+libiec61850-host:
+	@test -d "$(LIBIEC61850_ROOT)" || { echo "Missing $(LIBIEC61850_ROOT)"; exit 1; }
+	cmake -S "$(LIBIEC61850_ROOT)" -B "$(LIBIEC61850_BUILD_HOST)" \
+		-DCMAKE_INSTALL_PREFIX="$(IECSDK_INSTALL_HOST)" \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DBUILD_EXAMPLES=OFF
+	cmake --build "$(LIBIEC61850_BUILD_HOST)" --parallel
+	cmake --install "$(LIBIEC61850_BUILD_HOST)"
+	@echo ""
+	@echo "Installed libiec61850 to $(IECSDK_INSTALL_HOST). Run: make"
+
+$(BIN): $(SRC)
+	$(CC_NATIVE) $(CFLAGS) $(EXTRA_CFLAGS) $(INCLUDES) $(SRC) -o $@ $(LIBS) $(EXTRA_LDFLAGS)
 
 
-.PHONY: objs
+
+
+
 objs: $(OBJ)
 
-.PHONY: objs-noxml
 objs-noxml: $(OBJ_NOXML)
 
 $(OUT_DIR)/%.o: %.c | $(OUT_DIR)
-	$(CC) $(CFLAGS) $(EXTRA_CFLAGS) $(INCLUDES) -c $< -o $@
+	$(CC_NATIVE) $(CFLAGS) $(EXTRA_CFLAGS) $(INCLUDES) -c $< -o $@
 
 $(OUT_DIR):
 	mkdir -p $(OUT_DIR)
-$(BIN): $(SRC)
-	$(CC) $(CFLAGS) $(EXTRA_CFLAGS) $(INCLUDES) $(SRC) -o $@ $(LIBS) $(EXTRA_LDFLAGS)
 
 clean:
 	rm -f $(BIN)
