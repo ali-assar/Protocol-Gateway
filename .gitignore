@@ -16,7 +16,6 @@ config.json
 
 # Tools and docs (kept local)
 tools/
-docs/
 
 # Editors/OS junk
 *~

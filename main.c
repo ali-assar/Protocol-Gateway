@@ -7,6 +7,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdbool.h>
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
@@ -32,7 +33,10 @@ static void print_usage(const char* prog)
             "  --spa-baud N\n"
             "  --spa-parity E|N|O\n"
             "  --spa-data-bits 7|8\n"
-            "  --spa-stop-bits 1|2\n",
+            "  --spa-stop-bits 1|2\n"
+            "  GOOSE (IEC 61850-8-1):\n"
+            "  --goose-iface IFACE    Ethernet NIC for GOOSE frames (e.g. eth0); requires root/CAP_NET_RAW\n"
+            "  --goose-wait-mms       Do not enable GoEna at startup; MMS client enables GoCBs\n",
             prog);
 }
 
@@ -62,6 +66,8 @@ int main(int argc, char** argv)
     int spa_data_bits = 7;
     int spa_stop_bits = 1;
     char spa_parity = 'E';
+    const char* goose_iface_opt = NULL;
+    int goose_wait_mms = 0;
 
     while (argi < argc) {
         if (strcmp(argv[argi], "--ied") == 0) {
@@ -149,6 +155,18 @@ int main(int argc, char** argv)
             spa_stop_bits = (int)strtol(argv[argi + 1], NULL, 10);
             argi += 2;
         }
+        else if (strcmp(argv[argi], "--goose-iface") == 0) {
+            if (argi + 1 >= argc) {
+                fprintf(stderr, "Missing value for --goose-iface\n");
+                return 1;
+            }
+            goose_iface_opt = argv[argi + 1];
+            argi += 2;
+        }
+        else if (strcmp(argv[argi], "--goose-wait-mms") == 0) {
+            goose_wait_mms = 1;
+            argi += 1;
+        }
         else {
             fprintf(stderr, "Unknown argument: %s\n", argv[argi]);
             print_usage(argv[0]);
@@ -196,6 +214,11 @@ int main(int argc, char** argv)
 
     ServerCtx ctx = {0};
     ctx.fieldbus = fb;
+    ctx.goose_auto_enable = true;
+    if (goose_iface_opt)
+        snprintf(ctx.goose_iface, sizeof(ctx.goose_iface), "%s", goose_iface_opt);
+    if (goose_wait_mms)
+        ctx.goose_auto_enable = false;
 
     if (build_model_from_icd(&ctx) != 0) {
         fprintf(stderr, "❌ Failed to build model from ICD\n");

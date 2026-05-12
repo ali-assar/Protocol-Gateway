@@ -84,4 +84,24 @@ typedef struct {
 
 void icd_foreach_report(void (*callback)(const ReportControlInfo* info, void* ctx), void* ctx);
 
+/** GOOSE control block from ICD <GSEControl>; Communication/GSE fills PHY when present */
+typedef struct {
+    char ldInst[64];
+    char lnName[64];
+    char name[64];
+    char dataSet[96];
+    char appId[32];
+    uint32_t confRev;
+    int fixedOffs;
+    int minTime;
+    int maxTime;
+    int has_comm_address;
+    uint8_t dstMac[6];
+    uint16_t vlanId;
+    uint8_t vlanPriority;
+    uint16_t ethAppId;
+} GooseControlInfo;
+
+void icd_foreach_goose(void (*callback)(const GooseControlInfo* info, void* ctx), void* ctx);
+
 void icd_unload(void);

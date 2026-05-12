@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <strings.h>
 
 #include "iec61850_common.h"
 
@@ -86,12 +87,31 @@ typedef struct ReportEntry {
     struct ReportEntry* next;
 } ReportEntry;
 
+typedef struct GooseEntry {
+    char ldInst[64];
+    char lnName[64];
+    char name[64];
+    char dataSet[96];
+    char appId[32];
+    uint32_t confRev;
+    int fixedOffs;
+    int minTime;
+    int maxTime;
+    int has_comm_address;
+    uint8_t dstMac[6];
+    uint16_t vlanId;
+    uint8_t vlanPriority;
+    uint16_t ethAppId;
+    struct GooseEntry* next;
+} GooseEntry;
+
 static DOEntry* do_list = NULL;
 static DAEntry* da_list = NULL;
 static LNEntry* ln_list = NULL;
 static LNInstEntry* ln_instances = NULL;
 static DataSetEntryDef* dataset_list = NULL;
 static ReportEntry* report_list = NULL;
+static GooseEntry* goose_list = NULL;
 static char selected_ied_name[64] = "";
 static char selected_ap_name[64] = "";
 
@@ -395,6 +415,226 @@ static void collect_report_control(xmlNode* rcNode, const char* ldInst, const ch
     add_report_entry(ldInst, lnName, entry);
 }
 
+static void add_goose_entry(GooseEntry* entry)
+{
+    if (!entry)
+        return;
+    entry->next = goose_list;
+    goose_list = entry;
+}
+
+static GooseEntry* find_goose_entry(const char* ldInst, const char* cbName)
+{
+    if (!cbName)
+        return NULL;
+    for (GooseEntry* g = goose_list; g; g = g->next) {
+        if (strcmp(g->name, cbName) != 0)
+            continue;
+        if (!ldInst || !ldInst[0]) {
+            if (!g->ldInst[0])
+                return g;
+            continue;
+        }
+        if (strcmp(g->ldInst, ldInst) == 0)
+            return g;
+    }
+    return NULL;
+}
+
+static bool parse_mac_string(const char* s, uint8_t mac[6])
+{
+    if (!s || !*s)
+        return false;
+    unsigned a, b, c, d, e, f;
+    if (sscanf(s, "%02x-%02x-%02x-%02x-%02x-%02x", &a, &b, &c, &d, &e, &f) == 6)
+        goto ok;
+    if (sscanf(s, "%02X-%02X-%02X-%02X-%02X-%02X", &a, &b, &c, &d, &e, &f) == 6)
+        goto ok;
+    if (sscanf(s, "%02x:%02x:%02x:%02x:%02x:%02x", &a, &b, &c, &d, &e, &f) == 6)
+        goto ok;
+    if (sscanf(s, "%02X:%02X:%02X:%02X:%02X:%02X", &a, &b, &c, &d, &e, &f) == 6)
+        goto ok;
+    return false;
+ok:
+    mac[0] = (uint8_t)a;
+    mac[1] = (uint8_t)b;
+    mac[2] = (uint8_t)c;
+    mac[3] = (uint8_t)d;
+    mac[4] = (uint8_t)e;
+    mac[5] = (uint8_t)f;
+    return true;
+}
+
+static uint16_t parse_hex_u16_text(const char* s)
+{
+    if (!s || !*s)
+        return 0;
+    return (uint16_t)strtoul(s, NULL, 16);
+}
+
+static void collect_goose_control(xmlNode* gseNode, const char* ldInst, const char* lnName)
+{
+    if (!gseNode)
+        return;
+
+    xmlChar* nameAttr = xmlGetProp(gseNode, (const xmlChar*)"name");
+    if (!nameAttr)
+        return;
+
+    GooseEntry* entry = calloc(1, sizeof(GooseEntry));
+    if (!entry) {
+        xmlFree(nameAttr);
+        return;
+    }
+
+    if (ldInst)
+        snprintf(entry->ldInst, sizeof(entry->ldInst), "%s", ldInst);
+    if (lnName)
+        snprintf(entry->lnName, sizeof(entry->lnName), "%s", lnName);
+
+    snprintf(entry->name, sizeof(entry->name), "%s", (const char*)nameAttr);
+    xmlFree(nameAttr);
+
+    xmlChar* dsAttr = xmlGetProp(gseNode, (const xmlChar*)"datSet");
+    if (dsAttr) {
+        snprintf(entry->dataSet, sizeof(entry->dataSet), "%s", (const char*)dsAttr);
+        xmlFree(dsAttr);
+    }
+
+    xmlChar* appAttr = xmlGetProp(gseNode, (const xmlChar*)"appID");
+    if (!appAttr)
+        appAttr = xmlGetProp(gseNode, (const xmlChar*)"appId");
+    if (appAttr) {
+        snprintf(entry->appId, sizeof(entry->appId), "%s", (const char*)appAttr);
+        xmlFree(appAttr);
+    }
+
+    xmlChar* confAttr = xmlGetProp(gseNode, (const xmlChar*)"confRev");
+    entry->confRev = parse_uint_attr(confAttr, 1);
+    if (confAttr)
+        xmlFree(confAttr);
+
+    xmlChar* fixedAttr = xmlGetProp(gseNode, (const xmlChar*)"fixedOffs");
+    entry->fixedOffs = xml_attr_true(fixedAttr);
+    if (fixedAttr)
+        xmlFree(fixedAttr);
+
+    entry->minTime = -1;
+    entry->maxTime = -1;
+    xmlChar* minAttr = xmlGetProp(gseNode, (const xmlChar*)"minTime");
+    if (minAttr) {
+        entry->minTime = (int)strtol((const char*)minAttr, NULL, 10);
+        xmlFree(minAttr);
+    }
+    xmlChar* maxAttr = xmlGetProp(gseNode, (const xmlChar*)"maxTime");
+    if (maxAttr) {
+        entry->maxTime = (int)strtol((const char*)maxAttr, NULL, 10);
+        xmlFree(maxAttr);
+    }
+
+    entry->has_comm_address = 0;
+    entry->ethAppId = 0;
+    entry->vlanId = 0;
+    entry->vlanPriority = 4;
+    memset(entry->dstMac, 0, sizeof(entry->dstMac));
+
+    add_goose_entry(entry);
+}
+
+static void attach_goose_communication(xmlNode* root)
+{
+    if (!root || !selected_ied_name[0])
+        return;
+
+    xmlNode* comm = find_node(root->children, "Communication", NULL, NULL);
+    if (!comm)
+        return;
+
+    for (xmlNode* sn = comm->children; sn; sn = sn->next) {
+        if (sn->type != XML_ELEMENT_NODE || xmlStrcmp(sn->name, (const xmlChar*)"SubNetwork") != 0)
+            continue;
+
+        for (xmlNode* cap = sn->children; cap; cap = cap->next) {
+            if (cap->type != XML_ELEMENT_NODE || xmlStrcmp(cap->name, (const xmlChar*)"ConnectedAP") != 0)
+                continue;
+
+            xmlChar* iedAttr = xmlGetProp(cap, (const xmlChar*)"iedName");
+            const char* iedName = iedAttr ? (const char*)iedAttr : "";
+            if (!iedName[0] || strcmp(iedName, selected_ied_name) != 0) {
+                if (iedAttr)
+                    xmlFree(iedAttr);
+                continue;
+            }
+            if (iedAttr)
+                xmlFree(iedAttr);
+
+            xmlChar* apAttr = xmlGetProp(cap, (const xmlChar*)"apName");
+            const char* apName = apAttr ? (const char*)apAttr : "";
+            if (selected_ap_name[0] && (!apName[0] || strcmp(apName, selected_ap_name) != 0)) {
+                if (apAttr)
+                    xmlFree(apAttr);
+                continue;
+            }
+            if (apAttr)
+                xmlFree(apAttr);
+
+            for (xmlNode* gse = cap->children; gse; gse = gse->next) {
+                if (gse->type != XML_ELEMENT_NODE || xmlStrcmp(gse->name, (const xmlChar*)"GSE") != 0)
+                    continue;
+
+                xmlChar* ldInstAttr = xmlGetProp(gse, (const xmlChar*)"ldInst");
+                xmlChar* cbAttr = xmlGetProp(gse, (const xmlChar*)"cbName");
+                const char* ldInstStr = ldInstAttr ? (const char*)ldInstAttr : "";
+                const char* cbNameStr = cbAttr ? (const char*)cbAttr : "";
+                GooseEntry* ge = find_goose_entry(ldInstStr, cbNameStr);
+                if (ldInstAttr)
+                    xmlFree(ldInstAttr);
+                if (cbAttr)
+                    xmlFree(cbAttr);
+                if (!ge)
+                    continue;
+
+                for (xmlNode* addr = gse->children; addr; addr = addr->next) {
+                    if (addr->type != XML_ELEMENT_NODE || xmlStrcmp(addr->name, (const xmlChar*)"Address") != 0)
+                        continue;
+
+                    for (xmlNode* p = addr->children; p; p = p->next) {
+                        if (p->type != XML_ELEMENT_NODE || xmlStrcmp(p->name, (const xmlChar*)"P") != 0)
+                            continue;
+
+                        xmlChar* typAttr = xmlGetProp(p, (const xmlChar*)"type");
+                        xmlChar* content = xmlNodeGetContent(p);
+                        const char* typ = typAttr ? (const char*)typAttr : "";
+                        const char* txt = content ? (const char*)content : "";
+
+                        if (!strcasecmp(typ, "MAC-Address") || !strcasecmp(typ, "MAC-ADDRESS")) {
+                            if (parse_mac_string(txt, ge->dstMac))
+                                ge->has_comm_address = 1;
+                        }
+                        else if (!strcasecmp(typ, "APPID")) {
+                            ge->ethAppId = parse_hex_u16_text(txt);
+                            ge->has_comm_address = 1;
+                        }
+                        else if (!strcasecmp(typ, "VLAN-ID")) {
+                            ge->vlanId = parse_hex_u16_text(txt);
+                            ge->has_comm_address = 1;
+                        }
+                        else if (!strcasecmp(typ, "VLAN-PRIORITY")) {
+                            ge->vlanPriority = (uint8_t)(strtoul(txt, NULL, 10) & 0xff);
+                            ge->has_comm_address = 1;
+                        }
+
+                        if (typAttr)
+                            xmlFree(typAttr);
+                        if (content)
+                            xmlFree(content);
+                    }
+                }
+            }
+        }
+    }
+}
+
 static void register_ln_instance(const char* ldInst, bool isLn0, const char* prefix,
         const char* lnClass, const char* inst, const char* lnType, const char* lnName)
 {
@@ -522,6 +762,9 @@ static void process_ln_for_datasets(xmlNode* lnNode, const char* ldInst)
         }
         else if (xmlStrcmp(child->name, (const xmlChar*)"ReportControl") == 0) {
             collect_report_control(child, ldInst, lnName);
+        }
+        else if (xmlStrcmp(child->name, (const xmlChar*)"GSEControl") == 0) {
+            collect_goose_control(child, ldInst, lnName);
         }
     }
 
@@ -883,6 +1126,7 @@ static void parse_icd(xmlDocPtr doc) {
 
     collect_ln_nodes(activeIed);
     collect_dataset_nodes(activeIed);
+    attach_goose_communication(root);
 }
 
 bool icd_load(const char* path) {
@@ -1107,6 +1351,31 @@ void icd_foreach_report(void (*callback)(const ReportControlInfo* info, void* ct
     }
 }
 
+void icd_foreach_goose(void (*callback)(const GooseControlInfo* info, void* ctx), void* ctx)
+{
+    if (!callback)
+        return;
+
+    for (GooseEntry* e = goose_list; e; e = e->next) {
+        GooseControlInfo info = {0};
+        snprintf(info.ldInst, sizeof(info.ldInst), "%s", e->ldInst);
+        snprintf(info.lnName, sizeof(info.lnName), "%s", e->lnName);
+        snprintf(info.name, sizeof(info.name), "%s", e->name);
+        snprintf(info.dataSet, sizeof(info.dataSet), "%s", e->dataSet);
+        snprintf(info.appId, sizeof(info.appId), "%s", e->appId);
+        info.confRev = e->confRev;
+        info.fixedOffs = e->fixedOffs;
+        info.minTime = e->minTime;
+        info.maxTime = e->maxTime;
+        info.has_comm_address = e->has_comm_address;
+        memcpy(info.dstMac, e->dstMac, 6);
+        info.vlanId = e->vlanId;
+        info.vlanPriority = e->vlanPriority;
+        info.ethAppId = e->ethAppId;
+        callback(&info, ctx);
+    }
+}
+
 bool icd_set_active_ied(const char* name, const char* accessPoint)
 {
     if (!name || !*name)
@@ -1156,5 +1425,10 @@ void icd_unload() {
         ReportEntry* r = report_list;
         report_list = report_list->next;
         free(r);
+    }
+    while (goose_list) {
+        GooseEntry* g = goose_list;
+        goose_list = goose_list->next;
+        free(g);
     }
 }

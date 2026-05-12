@@ -700,6 +700,85 @@ static void create_reports(ServerCtx* ctx)
     icd_foreach_report(report_callback, ctx);
 }
 
+static void goose_callback(const GooseControlInfo* info, void* ctx)
+{
+    if (!info || !ctx)
+        return;
+
+    ServerCtx* server = (ServerCtx*)ctx;
+
+    char ldName[64];
+    canonical_ld_name(info->ldInst, ldName);
+    LogicalDevice* ld = get_or_create_ld(server, ldName);
+    if (!ld)
+        return;
+
+    const char* lnName = (info->lnName[0]) ? info->lnName : "LLN0";
+    LogicalNode* ln = get_or_create_ln(ld, lnName);
+    if (!ln)
+        return;
+
+    char dsLocal[96] = {0};
+    const char* dataSetStr = NULL;
+    if (info->dataSet[0])
+        dataSetStr = extract_dataset_name(info->dataSet, dsLocal);
+
+    const char* appStr = (info->appId[0]) ? info->appId : info->name;
+
+    GSEControlBlock* gcb = GSEControlBlock_create(info->name,
+                                                  ln,
+                                                  appStr,
+                                                  dataSetStr,
+                                                  info->confRev,
+                                                  info->fixedOffs ? true : false,
+                                                  info->minTime,
+                                                  info->maxTime);
+    if (!gcb) {
+        fprintf(stderr, "❌ Failed to create GSEControlBlock %s\n", info->name);
+        return;
+    }
+
+    uint8_t mac[6];
+    uint16_t vlanId = 0;
+    uint8_t vlanPrio = 4;
+    uint16_t ethApp = 0x1000;
+
+    if (info->has_comm_address) {
+        memcpy(mac, info->dstMac, 6);
+        vlanId = info->vlanId;
+        vlanPrio = info->vlanPriority;
+        ethApp = info->ethAppId ? info->ethAppId : (uint16_t)strtoul(info->appId, NULL, 16);
+        if (ethApp == 0 && info->appId[0])
+            ethApp = (uint16_t)strtoul(info->appId, NULL, 16);
+        if (ethApp == 0)
+            ethApp = 0x1000;
+    }
+    else {
+        mac[0] = 0x01;
+        mac[1] = 0x0c;
+        mac[2] = 0xcd;
+        mac[3] = 0x01;
+        mac[4] = 0x00;
+        mac[5] = 0x01;
+        if (info->appId[0])
+            ethApp = (uint16_t)strtoul(info->appId, NULL, 16);
+    }
+
+    PhyComAddress* pa = PhyComAddress_create(vlanPrio, vlanId, ethApp, mac);
+    if (pa)
+        GSEControlBlock_addPhyComAddress(gcb, pa);
+
+    fprintf(stdout, "GOOSE GoCB '%s' → dataset '%s' (APPID 0x%04x)\n",
+            info->name, dataSetStr ? dataSetStr : "(none)", (unsigned)ethApp);
+}
+
+static void create_goose_controls(ServerCtx* ctx)
+{
+    if (!ctx || !ctx->model)
+        return;
+    icd_foreach_goose(goose_callback, ctx);
+}
+
 /* ---------- Build the dynamic model using the ICD data ---------- */
 
 int build_model_from_icd(ServerCtx* ctx)
@@ -722,6 +801,7 @@ int build_model_from_icd(ServerCtx* ctx)
 
     create_datasets(ctx);
     create_reports(ctx);
+    create_goose_controls(ctx);
 
     fprintf(stdout, "ICD build summary: logical-nodes=%zu\n", lnCtx.lnCount);
 
@@ -1145,11 +1225,25 @@ int start_server(ServerCtx* ctx, int tcp_port) {
 
     modbus_install_control_handlers(ctx);
 
+    if (ctx->goose_iface[0]) {
+        IedServer_setGooseInterfaceId(ctx->server, ctx->goose_iface);
+        fprintf(stdout, "GOOSE: Ethernet interface '%s'\n", ctx->goose_iface);
+    }
+
     IedServer_startThreadless(ctx->server, tcp_port);
 
     if (!IedServer_isRunning(ctx->server)) {
         fprintf(stderr, "❌ Failed to start MMS server on port %d\n", tcp_port);
         return -1;
+    }
+
+    if (ctx->goose_iface[0] && ctx->goose_auto_enable) {
+        IedServer_enableGoosePublishing(ctx->server);
+        fprintf(stdout, "GOOSE: publishing enabled (GoEna on all GoCBs)\n");
+    }
+    else if (ctx->goose_iface[0] && !ctx->goose_auto_enable) {
+        fprintf(stdout,
+                "GOOSE: interface set; GoCBs stay disabled until an MMS client enables them (GoEna)\n");
     }
 
     if (ctx->fieldbus == FIELD_BUS_MODBUS && ctx->modbus_cfg.enabled) {

@@ -73,6 +73,11 @@ typedef struct ServerCtx {
         bool enabled;
     } spa_cfg;
     struct SpaBridge* spa_bridge;
+
+    /** Ethernet interface name for L2 GOOSE TX (e.g. "eth0"). Empty = do not configure GOOSE wire I/O. */
+    char goose_iface[64];
+    /** If true and goose_iface set, call IedServer_enableGoosePublishing so GoEna=true without MMS client */
+    bool goose_auto_enable;
 } ServerCtx;
 
 int build_model_from_icd(ServerCtx* ctx);

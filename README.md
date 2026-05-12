@@ -2,7 +2,7 @@
 
 ## Overview
 
-This project builds a **dynamic IEC 61850 MMS server** from an SCL / ICD file: logical devices, logical nodes, data attributes, datasets, and report control blocks are instantiated at runtime to mirror the described IED. Field-bus bridges optionally attach to **one** RS-485 serial backend at a time—either **Modbus RTU** (`modbus_bridge.c`) or **ABB-style SPA ASCII** (`spa_bridge.c`, `spa_protocol.c`)—and push or pull mapped `DataAttribute` values as in the ICD. Modbus and SPA cannot share the same serial port concurrently; select the backend with `--fieldbus`.
+This project builds a **dynamic IEC 61850 MMS server** from an SCL / ICD file: logical devices, logical nodes, data attributes, datasets, report control blocks, and **GOOSE control blocks (GoCB)** are instantiated when present in the CID/ICD. Field-bus bridges optionally attach to **one** RS-485 serial backend at a time—either **Modbus RTU** (`modbus_bridge.c`) or **ABB-style SPA ASCII** (`spa_bridge.c`, `spa_protocol.c`)—and push or pull mapped `DataAttribute` values as in the ICD. Modbus and SPA cannot share the same serial port concurrently; select the backend with `--fieldbus`.
 
 ## What was added (SPA / fieldbus selection)
 
@@ -12,6 +12,7 @@ This project builds a **dynamic IEC 61850 MMS server** from an SCL / ICD file: l
 - **SPA IEC memory map CSV** parsed by `load_spa_mapping_csv()` in `mapping.c`; template file **`spa_iec_memory_map_template.csv`** for operators.
 - **ABB documentation**: semantics (channels, categories, data numbers) come from the **relay / protocol manual**, e.g. **1MRK 511 306-UEN** and **1MRK 511 396-UEN** (*670 Series 2.0 IEC SPA Communication Protocol Manual*). Channel tables are device-specific—not defined by this gateway.
 - Short architecture notes: **`docs/SPA_BRIDGE.md`**.
+- **GOOSE (IEC 61850-8-1)** — **`GSEControl`** + optional **`Communication`/`GSE`** addressing parsed from SCL; **`--goose-iface`** selects the Ethernet NIC for transmission. Details: **`docs/GOOSE.md`**.
 
 ## Project structure
 
@@ -26,6 +27,7 @@ This project builds a **dynamic IEC 61850 MMS server** from an SCL / ICD file: l
 ├── spa_iec_memory_map_template.csv
 ├── docs/report_test_plan.md
 ├── docs/SPA_BRIDGE.md
+├── docs/GOOSE.md
 └── README.md
 ```
 
@@ -101,8 +103,20 @@ SPA serial defaults: **9600 baud, 7 data bits, even parity, 1 stop bit** (`7E1`)
 | `--map-spa` | SPA mapping CSV (**required** for `--fieldbus spa`) |
 | `--serial` | Serial device path; enables the selected bridge |
 | `--spa-baud`, `--spa-parity`, `--spa-data-bits`, `--spa-stop-bits` | SPA line parameters only |
+| **`--goose-iface`** *IFACE* | Bind L2 GOOSE TX/RX to this Ethernet interface (Linux name, e.g. **eth0**) |
+| **`--goose-wait-mms`** | Do not set **GoEna** at startup; MMS client enables GoCBs |
 
 Conflicting combinations are rejected (e.g. **`--map`** together with **`--map-spa`**, or **`--fieldbus spa`** with **`--map`**).
+
+### GOOSE
+
+When your CID defines **`<GSEControl>`** datasets and optional **Communication** section **GSE** MAC/APPID/VLAN, run with root/capabilities:
+
+```bash
+sudo ./iec61850_csv_server model.cid 102 --ied IED1 --ap S1 --goose-iface eth0
+```
+
+See **`docs/GOOSE.md`** for ICD fields and behaviour.
 
 Polling intervals are defined in `modbus_bridge.c` (`MODBUS_POLL_INTERVAL_MS`) and `spa_bridge.c` (`SPA_POLL_INTERVAL_MS`).
 
@@ -135,6 +149,7 @@ Start from **`spa_iec_memory_map_template.csv`**. Interpret channel/category/dat
 - **Only one bridge** may use the serial port; pick **`--fieldbus`** accordingly.
 - **`Permission denied` on `/dev/tty*`**: add user to `dialout` or adjust device permissions.
 - **MMS port 102** typically requires root; use e.g. **15000** for unprivileged tests.
+- **GOOSE** on Linux usually needs **sudo** or **`CAP_NET_RAW`** on **`--goose-iface`**.
 - Reports / RCB validation: **`docs/report_test_plan.md`**.
 
 ## Test plan
