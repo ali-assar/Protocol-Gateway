@@ -92,7 +92,7 @@ typedef struct GooseEntry {
     char lnName[64];
     char name[64];
     char dataSet[96];
-    char appId[32];
+    char appId[128];
     uint32_t confRev;
     int fixedOffs;
     int minTime;
@@ -472,6 +472,25 @@ static uint16_t parse_hex_u16_text(const char* s)
     return (uint16_t)strtoul(s, NULL, 16);
 }
 
+/* Parse Communication/GSE/MinTime or MaxTime to milliseconds (Siemens: multiplier m, unit s, value = ms). */
+static int parse_gse_time_ms(xmlNode* timeNode)
+{
+    if (!timeNode || timeNode->type != XML_ELEMENT_NODE)
+        return -1;
+
+    xmlChar* content = xmlNodeGetContent(timeNode);
+    long value = content ? strtol((const char*)content, NULL, 10) : -1;
+    if (content)
+        xmlFree(content);
+    if (value < 0)
+        return -1;
+
+    /* Siemens Communication/GSE uses small integers as milliseconds (e.g. 10, 2000). */
+    if (value > 600000)
+        value = 600000;
+    return (int)value;
+}
+
 static void collect_goose_control(xmlNode* gseNode, const char* ldInst, const char* lnName)
 {
     if (!gseNode)
@@ -511,16 +530,15 @@ static void collect_goose_control(xmlNode* gseNode, const char* ldInst, const ch
 
     xmlChar* confAttr = xmlGetProp(gseNode, (const xmlChar*)"confRev");
     entry->confRev = parse_uint_attr(confAttr, 1);
-    if (confAttr)
-        xmlFree(confAttr);
 
     xmlChar* fixedAttr = xmlGetProp(gseNode, (const xmlChar*)"fixedOffs");
     entry->fixedOffs = xml_attr_true(fixedAttr);
     if (fixedAttr)
         xmlFree(fixedAttr);
 
-    entry->minTime = -1;
-    entry->maxTime = -1;
+    /* libiec61850 uses milliseconds; -1 is replaced at MMS map time but avoid passing -1 */
+    entry->minTime = 4;
+    entry->maxTime = 1000;
     xmlChar* minAttr = xmlGetProp(gseNode, (const xmlChar*)"minTime");
     if (minAttr) {
         entry->minTime = (int)strtol((const char*)minAttr, NULL, 10);
@@ -593,6 +611,21 @@ static void attach_goose_communication(xmlNode* root)
                     xmlFree(cbAttr);
                 if (!ge)
                     continue;
+
+                for (xmlNode* gseChild = gse->children; gseChild; gseChild = gseChild->next) {
+                    if (gseChild->type != XML_ELEMENT_NODE)
+                        continue;
+                    if (xmlStrcmp(gseChild->name, (const xmlChar*)"MinTime") == 0) {
+                        int t = parse_gse_time_ms(gseChild);
+                        if (t >= 0)
+                            ge->minTime = t;
+                    }
+                    else if (xmlStrcmp(gseChild->name, (const xmlChar*)"MaxTime") == 0) {
+                        int t = parse_gse_time_ms(gseChild);
+                        if (t >= 0)
+                            ge->maxTime = t;
+                    }
+                }
 
                 for (xmlNode* addr = gse->children; addr; addr = addr->next) {
                     if (addr->type != XML_ELEMENT_NODE || xmlStrcmp(addr->name, (const xmlChar*)"Address") != 0)
@@ -1132,10 +1165,17 @@ static void parse_icd(xmlDocPtr doc) {
 bool icd_load(const char* path) {
     icd_unload();
     xmlInitParser();
+    fprintf(stderr, "dyn-io: reading XML\n");
+    fflush(stderr);
     xmlDoc* doc = xmlReadFile(path, NULL, 0);
-    if (!doc) return false;
+    if (!doc)
+        return false;
+    fprintf(stderr, "dyn-io: parsing SCL structures\n");
+    fflush(stderr);
     parse_icd(doc);
     xmlFreeDoc(doc);
+    fprintf(stderr, "dyn-io: SCL parse done\n");
+    fflush(stderr);
     return true;
 }
 

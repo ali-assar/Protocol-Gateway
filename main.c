@@ -36,7 +36,8 @@ static void print_usage(const char* prog)
             "  --spa-stop-bits 1|2\n"
             "  GOOSE (IEC 61850-8-1):\n"
             "  --goose-iface IFACE    Ethernet NIC for GOOSE frames (e.g. eth0); requires root/CAP_NET_RAW\n"
-            "  --goose-wait-mms       Do not enable GoEna at startup; MMS client enables GoCBs\n",
+            "  --goose-wait-mms       Do not enable GoEna at startup; MMS client enables GoCBs\n"
+            "  --no-goose-model       Skip GSEControlBlock creation (workaround for large Siemens CIDs)\n",
             prog);
 }
 
@@ -68,6 +69,7 @@ int main(int argc, char** argv)
     char spa_parity = 'E';
     const char* goose_iface_opt = NULL;
     int goose_wait_mms = 0;
+    int goose_model_enable = 1;
 
     while (argi < argc) {
         if (strcmp(argv[argi], "--ied") == 0) {
@@ -167,6 +169,10 @@ int main(int argc, char** argv)
             goose_wait_mms = 1;
             argi += 1;
         }
+        else if (strcmp(argv[argi], "--no-goose-model") == 0) {
+            goose_model_enable = 0;
+            argi += 1;
+        }
         else {
             fprintf(stderr, "Unknown argument: %s\n", argv[argi]);
             print_usage(argv[0]);
@@ -207,14 +213,23 @@ int main(int argc, char** argv)
     if (ied_name)
         icd_set_active_ied(ied_name, ap_name);
 
+    fprintf(stderr, "dyn-io: loading SCL %s\n", cid_path);
+    fflush(stderr);
+
     if (!icd_load(cid_path)) {
         fprintf(stderr, "❌ Failed to load CID/ICD file: %s\n", cid_path);
         return 3;
     }
 
+    fprintf(stderr, "dyn-io: SCL parsed, building model\n");
+    fflush(stderr);
+
     ServerCtx ctx = {0};
     ctx.fieldbus = fb;
     ctx.goose_auto_enable = true;
+    ctx.goose_model_enable = goose_model_enable;
+    if (getenv("DYN_IO_NO_GOOSE_MODEL"))
+        ctx.goose_model_enable = false;
     if (goose_iface_opt)
         snprintf(ctx.goose_iface, sizeof(ctx.goose_iface), "%s", goose_iface_opt);
     if (goose_wait_mms)

@@ -239,6 +239,7 @@ static LogicalDevice* get_or_create_ld(ServerCtx* ctx, const char* ldName) {
 
 static LogicalNode* get_or_create_ln(LogicalDevice* ld, const char* lnName) {
     LinkedList ch = ModelNode_getChildren((ModelNode*)ld);
+    LogicalNode* found = NULL;
     for (LinkedList it = ch; it; it = it->next) {
         LogicalNode* ln = (LogicalNode*) it->data;
         if (!ln)
@@ -246,10 +247,24 @@ static LogicalNode* get_or_create_ln(LogicalDevice* ld, const char* lnName) {
         const char* childName = ModelNode_getName((ModelNode*)ln);
         if (!childName)
             continue;
-        if (strcmp(lnName, childName) == 0)
-            return ln;
+        if (strcmp(lnName, childName) == 0) {
+            found = ln;
+            break;
+        }
     }
+    /* Children list is a snapshot; node data belongs to the IedModel — do not Memory_free LN pointers */
+    LinkedList_destroyStatic(ch);
+    if (found)
+        return found;
     return LogicalNode_create(lnName, ld);
+}
+
+static void build_trace(const char* step)
+{
+    if (!step)
+        return;
+    fprintf(stderr, "dyn-io: %s\n", step);
+    fflush(stderr);
 }
 
 static void ensure_da_path(ModelNode* doNode, const DoDaCollector* col, const DoDaEntry* entry)
@@ -700,6 +715,25 @@ static void create_reports(ServerCtx* ctx)
     icd_foreach_report(report_callback, ctx);
 }
 
+static int goose_time_ms_or_default(int t, int default_ms)
+{
+    return (t >= 0) ? t : default_ms;
+}
+
+/* The GoCB appID maps to the GOOSE goID on the wire (mms_goose.c: GoosePublisher_setGoID).
+ * Subscribers configured from the same SCL expect goID == <GSEControl appID="...">, which for
+ * Siemens is a path-like string containing '/'. It must be published verbatim; the MMS GoID is a
+ * VisibleString129 so even the long Siemens paths (<=127 chars) fit. Falling back to the GoCB name
+ * only when SCL provides no appID. */
+static const char* goose_mms_appid(const GooseControlInfo* info)
+{
+    if (!info)
+        return "";
+    if (info->appId[0])
+        return info->appId;
+    return info->name;
+}
+
 static void goose_callback(const GooseControlInfo* info, void* ctx)
 {
     if (!info || !ctx)
@@ -723,7 +757,20 @@ static void goose_callback(const GooseControlInfo* info, void* ctx)
     if (info->dataSet[0])
         dataSetStr = extract_dataset_name(info->dataSet, dsLocal);
 
-    const char* appStr = (info->appId[0]) ? info->appId : info->name;
+    if (!dataSetStr || !dataSetStr[0]) {
+        fprintf(stderr, "⚠️  GOOSE GoCB '%s': missing datSet; skipping\n", info->name);
+        return;
+    }
+
+    const char* appStr = goose_mms_appid(info);
+    int minTime = goose_time_ms_or_default(info->minTime, 4);
+    int maxTime = goose_time_ms_or_default(info->maxTime, 1000);
+    if (maxTime < minTime)
+        maxTime = minTime;
+
+    char step[128];
+    snprintf(step, sizeof(step), "GOOSE creating GoCB '%s' on %s/%s", info->name, ldName, lnName);
+    build_trace(step);
 
     GSEControlBlock* gcb = GSEControlBlock_create(info->name,
                                                   ln,
@@ -731,8 +778,8 @@ static void goose_callback(const GooseControlInfo* info, void* ctx)
                                                   dataSetStr,
                                                   info->confRev,
                                                   info->fixedOffs ? true : false,
-                                                  info->minTime,
-                                                  info->maxTime);
+                                                  minTime,
+                                                  maxTime);
     if (!gcb) {
         fprintf(stderr, "❌ Failed to create GSEControlBlock %s\n", info->name);
         return;
@@ -747,11 +794,7 @@ static void goose_callback(const GooseControlInfo* info, void* ctx)
         memcpy(mac, info->dstMac, 6);
         vlanId = info->vlanId;
         vlanPrio = info->vlanPriority;
-        ethApp = info->ethAppId ? info->ethAppId : (uint16_t)strtoul(info->appId, NULL, 16);
-        if (ethApp == 0 && info->appId[0])
-            ethApp = (uint16_t)strtoul(info->appId, NULL, 16);
-        if (ethApp == 0)
-            ethApp = 0x1000;
+        ethApp = info->ethAppId ? info->ethAppId : 0x1000;
     }
     else {
         mac[0] = 0x01;
@@ -760,23 +803,25 @@ static void goose_callback(const GooseControlInfo* info, void* ctx)
         mac[3] = 0x01;
         mac[4] = 0x00;
         mac[5] = 0x01;
-        if (info->appId[0])
-            ethApp = (uint16_t)strtoul(info->appId, NULL, 16);
     }
 
     PhyComAddress* pa = PhyComAddress_create(vlanPrio, vlanId, ethApp, mac);
     if (pa)
         GSEControlBlock_addPhyComAddress(gcb, pa);
 
-    fprintf(stdout, "GOOSE GoCB '%s' → dataset '%s' (APPID 0x%04x)\n",
-            info->name, dataSetStr ? dataSetStr : "(none)", (unsigned)ethApp);
+    fprintf(stdout, "GOOSE GoCB '%s' → dataset '%s' (goID '%s', APPID 0x%04x)\n",
+            info->name, dataSetStr ? dataSetStr : "(none)",
+            appStr ? appStr : "", (unsigned)ethApp);
+    fflush(stdout);
 }
 
 static void create_goose_controls(ServerCtx* ctx)
 {
-    if (!ctx || !ctx->model)
+    if (!ctx || !ctx->model || !ctx->goose_model_enable)
         return;
+    build_trace("building GOOSE control blocks");
     icd_foreach_goose(goose_callback, ctx);
+    build_trace("GOOSE control blocks done");
 }
 
 /* ---------- Build the dynamic model using the ICD data ---------- */
@@ -790,20 +835,30 @@ int build_model_from_icd(ServerCtx* ctx)
     if (!iedName || !*iedName)
         iedName = "DYN_IED";
 
+    build_trace("creating IedModel");
     ctx->model = IedModel_create(iedName);
     IedModel_setIedNameForDynamicModel(ctx->model, iedName);
 
     ctx->ld_count = 0;
+    build_trace("pre-creating logical devices");
     icd_foreach_ln_instance(ld_precreate_callback, ctx);
 
     LnBuildCtx lnCtx = { .ctx = ctx, .lnCount = 0 };
+    build_trace("building logical nodes and DOs");
     icd_foreach_ln_instance(ln_instance_callback, &lnCtx);
 
+    char step[64];
+    snprintf(step, sizeof(step), "logical nodes built: %zu", lnCtx.lnCount);
+    build_trace(step);
+
+    build_trace("creating datasets");
     create_datasets(ctx);
+    build_trace("creating reports");
     create_reports(ctx);
     create_goose_controls(ctx);
 
     fprintf(stdout, "ICD build summary: logical-nodes=%zu\n", lnCtx.lnCount);
+    fflush(stdout);
 
     return 0;
 }

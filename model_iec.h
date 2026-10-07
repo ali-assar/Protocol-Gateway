@@ -78,6 +78,8 @@ typedef struct ServerCtx {
     char goose_iface[64];
     /** If true and goose_iface set, call IedServer_enableGoosePublishing so GoEna=true without MMS client */
     bool goose_auto_enable;
+    /** If false, skip GSEControlBlock_create (MMS/Modbus only; use --no-goose-model on small targets). */
+    bool goose_model_enable;
 } ServerCtx;
 
 int build_model_from_icd(ServerCtx* ctx);

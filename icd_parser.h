@@ -90,7 +90,7 @@ typedef struct {
     char lnName[64];
     char name[64];
     char dataSet[96];
-    char appId[32];
+    char appId[128];
     uint32_t confRev;
     int fixedOffs;
     int minTime;

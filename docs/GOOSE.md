@@ -9,6 +9,8 @@
      - `APPID` (hex, used as Ethernet APPID in `PhyComAddress`)
      - `VLAN-ID`, `VLAN-PRIORITY`
    - If no **Communication** section matches, defaults are used: multicast MAC `01-0C-CD-01-00-01`, APPID `0x1000` or parsed from **`appID`** on **`<GSEControl>`**.
+   - **`appID`** strings up to 127 characters are stored (Siemens paths like `DemoIED/CTRL/LLN0/Control_DataSet_2`).
+   - **`MinTime` / `MaxTime`** on **`<GSE>`** under **Communication** are parsed (milliseconds); defaults **4** / **1000** ms if absent (never **-1**).
 
 2. **Dynamic model** (`model_iec.c`)
    - After datasets and reports, **`GSEControlBlock_create`** + **`PhyComAddress_create`** + **`GSEControlBlock_addPhyComAddress`** for each parsed GoCB (same dataset naming rules as reports: LN-local dataset name via **`extract_dataset_name`**).
@@ -53,3 +55,4 @@ Then enable GoCBs from IEDScout / MMS (**GoEna**).
 
 - IEC 61850-6 (SCL), IEC 61850-8-1 (GOOSE mapping).
 - libiec61850: `IedServer_setGooseInterfaceId`, `IedServer_enableGoosePublishing`, `GSEControlBlock_create`, `PhyComAddress_create`.
+

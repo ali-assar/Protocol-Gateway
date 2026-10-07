@@ -33,6 +33,8 @@ This project builds a **dynamic IEC 61850 MMS server** from an SCL / ICD file: l
 
 ## Building
 
+**Native Linux build:** see **[docs/BUILD_AND_RUN.md](docs/BUILD_AND_RUN.md)** (exports, `PATH`, run examples).
+
 Run from this directory (or `make -C /path/to/dyn-io-server`):
 
 ```bash
@@ -91,22 +93,9 @@ Modbus serial defaults: **115200 8N1** (see `main.c` / `modbus_bridge.c`).
 
 SPA serial defaults: **9600 baud, 7 data bits, even parity, 1 stop bit** (`7E1`). Override with **`--spa-baud`**, **`--spa-parity`** (`E`/`N`/`O`), **`--spa-data-bits`**, **`--spa-stop-bits`**.
 
-### CLI flags (reference)
+### CLI and run combinations
 
-| Flag | Meaning |
-|------|---------|
-| `<model.cid>` | Required ICD/CID path |
-| `[tcp_port]` | MMS TCP port (default **102**; use **≥102** when not root) |
-| `--ied`, `--ap` | Select IED / access point inside a multi-IED SCL file |
-| `--fieldbus modbus\|spa` | Active serial protocol (default **modbus**) |
-| `--map` | Modbus mapping CSV (`--fieldbus modbus`) |
-| `--map-spa` | SPA mapping CSV (**required** for `--fieldbus spa`) |
-| `--serial` | Serial device path; enables the selected bridge |
-| `--spa-baud`, `--spa-parity`, `--spa-data-bits`, `--spa-stop-bits` | SPA line parameters only |
-| **`--goose-iface`** *IFACE* | Bind L2 GOOSE TX/RX to this Ethernet interface (Linux name, e.g. **eth0**) |
-| **`--goose-wait-mms`** | Do not set **GoEna** at startup; MMS client enables GoCBs |
-
-Conflicting combinations are rejected (e.g. **`--map`** together with **`--map-spa`**, or **`--fieldbus spa`** with **`--map`**).
+**Full reference** (every switch, valid/invalid pairs, one-line examples for Linux): **[docs/RUN_REFERENCE.md](docs/RUN_REFERENCE.md)**
 
 ### GOOSE
 
