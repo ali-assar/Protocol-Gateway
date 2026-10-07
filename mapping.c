@@ -201,6 +201,15 @@ static int split_iec_path(MapRow* r) {
     return 0;
 }
 
+int map_row_set_path(MapRow* row, const char* path)
+{
+    if (!row || !path || strlen(path) >= sizeof(row->iec_path))
+        return -1;
+    snprintf(row->iec_path, sizeof(row->iec_path), "%s", path);
+    row->bit_index = -1;
+    return split_iec_path(row);
+}
+
 
 
 bool load_mapping_csv(const char* path, MapTable* out_tbl, char* errbuf, size_t errlen){

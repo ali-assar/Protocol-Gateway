@@ -11,10 +11,12 @@
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 #include "icd_parser.h"
 #include "model_iec.h"
 #include "mapping.h"
+#include "iec60870_bridge.h"
 
 #define DEFAULT_PORT 102
 
@@ -27,6 +29,14 @@ static void print_usage(const char* prog)
             "  --fieldbus modbus|spa   Field serial protocol (default: modbus). Only one active.\n"
             "  --map CSV            Modbus IEC memory map (with --fieldbus modbus)\n"
             "  --map-spa CSV        SPA IEC memory map (with --fieldbus spa)\n"
+            "  --point-map CSV      Unified fieldbus/IEC 61850/101/104 point map\n"
+            "  --iec60870-map CSV   IEC 101/104 addresses for legacy fieldbus map\n"
+            "  --iec104-port PORT   Enable IEC 104 server on PORT (usually 2404)\n"
+            "  --iec104-bind IP     IEC 104 bind address (default 0.0.0.0)\n"
+            "  --iec101-serial TTY  Enable IEC 101 slave on a separate serial port\n"
+            "  --iec101-baud N      IEC 101 baud (default 9600)\n"
+            "  --iec101-parity E|N|O, --iec101-data-bits 7|8, --iec101-stop-bits 1|2\n"
+            "  --iec101-link-address N, --iec101-balanced\n"
             "  --serial TTY         RS-485 serial device (used by the selected fieldbus)\n"
             "  Modbus serial defaults: 115200 8N1\n"
             "  SPA serial defaults:    9600 7E1 (override with --spa-baud / --spa-parity / ...)\n"
@@ -70,6 +80,10 @@ int main(int argc, char** argv)
     const char* goose_iface_opt = NULL;
     int goose_wait_mms = 0;
     int goose_model_enable = 1;
+    Iec60870Options iec60870 = {
+        .baud101 = 9600, .data_bits101 = 8, .stop_bits101 = 1,
+        .parity101 = 'E', .link_address101 = 1
+    };
 
     while (argi < argc) {
         if (strcmp(argv[argi], "--ied") == 0) {
@@ -111,6 +125,35 @@ int main(int argc, char** argv)
             }
             serial_path = argv[argi + 1];
             argi += 2;
+        }
+        else if (strcmp(argv[argi], "--point-map") == 0 ||
+                 strcmp(argv[argi], "--iec60870-map") == 0 ||
+                 strcmp(argv[argi], "--iec104-port") == 0 ||
+                 strcmp(argv[argi], "--iec104-bind") == 0 ||
+                 strcmp(argv[argi], "--iec101-serial") == 0 ||
+                 strcmp(argv[argi], "--iec101-baud") == 0 ||
+                 strcmp(argv[argi], "--iec101-parity") == 0 ||
+                 strcmp(argv[argi], "--iec101-data-bits") == 0 ||
+                 strcmp(argv[argi], "--iec101-stop-bits") == 0 ||
+                 strcmp(argv[argi], "--iec101-link-address") == 0) {
+            if (argi + 1 >= argc) { fprintf(stderr, "Missing value for %s\n", argv[argi]); return 1; }
+            const char* option = argv[argi];
+            const char* value = argv[argi + 1];
+            if (!strcmp(option, "--point-map")) iec60870.point_map = value;
+            else if (!strcmp(option, "--iec60870-map")) iec60870.address_map = value;
+            else if (!strcmp(option, "--iec104-port")) iec60870.port104 = atoi(value);
+            else if (!strcmp(option, "--iec104-bind")) iec60870.bind_address = value;
+            else if (!strcmp(option, "--iec101-serial")) iec60870.serial101 = value;
+            else if (!strcmp(option, "--iec101-baud")) iec60870.baud101 = atoi(value);
+            else if (!strcmp(option, "--iec101-parity")) iec60870.parity101 = value[0];
+            else if (!strcmp(option, "--iec101-data-bits")) iec60870.data_bits101 = atoi(value);
+            else if (!strcmp(option, "--iec101-stop-bits")) iec60870.stop_bits101 = atoi(value);
+            else if (!strcmp(option, "--iec101-link-address")) iec60870.link_address101 = atoi(value);
+            argi += 2;
+        }
+        else if (strcmp(argv[argi], "--iec101-balanced") == 0) {
+            iec60870.balanced101 = true;
+            argi++;
         }
         else if (strcmp(argv[argi], "--fieldbus") == 0) {
             if (argi + 1 >= argc) {
@@ -194,6 +237,27 @@ int main(int argc, char** argv)
         fprintf(stderr, "Use either --map (Modbus) or --map-spa (SPA), not both.\n");
         return 1;
     }
+    if (iec60870.point_map && (map_path || map_spa_path || iec60870.address_map)) {
+        fprintf(stderr, "--point-map cannot be combined with legacy map options\n");
+        return 1;
+    }
+    if (iec60870.port104 < 0 || iec60870.port104 > 65535 ||
+        iec60870.baud101 <= 0 || iec60870.link_address101 < 0 || iec60870.link_address101 > 65535 ||
+        (iec60870.data_bits101 != 7 && iec60870.data_bits101 != 8) ||
+        (iec60870.stop_bits101 != 1 && iec60870.stop_bits101 != 2) ||
+        (iec60870.parity101 != 'N' && iec60870.parity101 != 'E' && iec60870.parity101 != 'O')) {
+        fprintf(stderr, "Invalid IEC 101/104 port or serial settings\n");
+        return 1;
+    }
+    if (iec60870.serial101 && serial_path) {
+        struct stat left, right;
+        if (!strcmp(iec60870.serial101, serial_path) ||
+            (stat(iec60870.serial101, &left) == 0 && stat(serial_path, &right) == 0 &&
+             left.st_rdev == right.st_rdev && left.st_dev == right.st_dev && left.st_ino == right.st_ino)) {
+            fprintf(stderr, "IEC 101 and the fieldbus cannot share the same serial port\n");
+            return 1;
+        }
+    }
 
     if (fb == FIELD_BUS_MODBUS && map_spa_path) {
         fprintf(stderr, "Modbus fieldbus selected; use --map for the Modbus CSV, not --map-spa.\n");
@@ -205,8 +269,8 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    if (fb == FIELD_BUS_SPA && !map_spa_path) {
-        fprintf(stderr, "SPA fieldbus requires --map-spa <file>\n");
+    if (fb == FIELD_BUS_SPA && !map_spa_path && !iec60870.point_map) {
+        fprintf(stderr, "SPA fieldbus requires --map-spa <file> or --point-map <file>\n");
         return 1;
     }
 
@@ -240,7 +304,23 @@ int main(int argc, char** argv)
         return 4;
     }
 
-    if (fb == FIELD_BUS_MODBUS && map_path) {
+    if (iec60870.point_map) {
+        char errbuf[160] = {0};
+        if (!iec60870_load_fieldbus_map(iec60870.point_map, &ctx.mapping, errbuf, sizeof(errbuf))) {
+            fprintf(stderr, "Failed to load point map: %s\n", errbuf);
+            return 5;
+        }
+        for (size_t i = 0; i < ctx.mapping.count; ++i) {
+            if ((fb == FIELD_BUS_MODBUS && ctx.mapping.rows[i].backend != MAP_BACKEND_MODBUS) ||
+                (fb == FIELD_BUS_SPA && ctx.mapping.rows[i].backend != MAP_BACKEND_SPA)) {
+                fprintf(stderr, "Point map fieldbus source conflicts with --fieldbus\n");
+                free_mapping(&ctx.mapping);
+                return 5;
+            }
+        }
+        ctx.mapping_loaded = ctx.mapping.count > 0;
+    }
+    else if (fb == FIELD_BUS_MODBUS && map_path) {
         char errbuf[128] = {0};
         if (!load_mapping_csv(map_path, &ctx.mapping, errbuf, sizeof(errbuf))) {
             fprintf(stderr, "❌ Failed to load mapping CSV '%s': %s\n", map_path,
@@ -298,7 +378,7 @@ int main(int argc, char** argv)
 
     // dump_model(ctx.model); // uncomment for debugging if you need to inspect the model tree
 
-    int rc = start_server(&ctx, tcp_port);
+    int rc = start_server(&ctx, tcp_port, &iec60870);
 
     if (ctx.mapping_loaded)
         free_mapping(&ctx.mapping);

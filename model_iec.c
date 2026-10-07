@@ -13,6 +13,7 @@
 #include <ctype.h>
 #include <strings.h>
 #include <stdbool.h>
+#include <signal.h>
 
 #include "model_iec.h"
 #include "icd_parser.h"
@@ -25,6 +26,15 @@
 #include "mms_value.h"
 #include "modbus_bridge.h"
 #include "spa_bridge.h"
+#include "iec60870_bridge.h"
+
+static volatile sig_atomic_t server_stop_requested = 0;
+
+static void request_server_stop(int signum)
+{
+    (void)signum;
+    server_stop_requested = 1;
+}
 
 typedef struct {
     char path[128];
@@ -1176,6 +1186,14 @@ static DataAttribute* resolve_attribute_for_row(ServerCtx* ctx, MapRow* row)
     return (DataAttribute*)current;
 }
 
+DataAttribute* serverctx_resolve_attribute(ServerCtx* ctx, const char* path)
+{
+    MapRow row = {0};
+    if (map_row_set_path(&row, path) != 0)
+        return NULL;
+    return resolve_attribute_for_row(ctx, &row);
+}
+
 int resolve_mapping_bindings(ServerCtx* ctx)
 {
     if (!ctx)
@@ -1274,7 +1292,7 @@ int resolve_mapping_bindings(ServerCtx* ctx)
 /* ---------- Server bootstrap and processing loop ---------- */
 
 
-int start_server(ServerCtx* ctx, int tcp_port) {
+int start_server(ServerCtx* ctx, int tcp_port, const Iec60870Options* iec60870_options) {
     ctx->server = IedServer_create(ctx->model);
     IedServer_setServerIdentity(ctx->server, "Dyn-CSV+ICD", "Protocol Gateway", "v0.3");
 
@@ -1289,6 +1307,8 @@ int start_server(ServerCtx* ctx, int tcp_port) {
 
     if (!IedServer_isRunning(ctx->server)) {
         fprintf(stderr, "❌ Failed to start MMS server on port %d\n", tcp_port);
+        IedServer_destroy(ctx->server);
+        ctx->server = NULL;
         return -1;
     }
 
@@ -1320,14 +1340,36 @@ int start_server(ServerCtx* ctx, int tcp_port) {
         }
     }
 
+    Iec60870Bridge* iec_bridge = NULL;
+    if (iec60870_options && (iec60870_options->port104 || iec60870_options->serial101)) {
+        iec_bridge = iec60870_bridge_create(ctx, iec60870_options);
+        if (!iec_bridge || !iec60870_bridge_start(iec_bridge)) {
+            fprintf(stderr, "IEC 101/104 startup failed\n");
+            iec60870_bridge_destroy(iec_bridge);
+            modbus_bridge_shutdown(ctx);
+            spa_bridge_shutdown(ctx);
+            IedServer_stopThreadless(ctx->server);
+            IedServer_destroy(ctx->server);
+            ctx->server = NULL;
+            return -1;
+        }
+    }
+
+    signal(SIGINT, request_server_stop);
+    signal(SIGTERM, request_server_stop);
     printf("✅ MMS server listening on TCP %d ...\n", tcp_port);
-    while (1) {
+    while (!server_stop_requested) {
         IedServer_processIncomingData(ctx->server);
         IedServer_performPeriodicTasks(ctx->server);
+        iec60870_bridge_poll(iec_bridge);
         usleep(50 * 1000);
     }
+    iec60870_bridge_destroy(iec_bridge);
     modbus_bridge_shutdown(ctx);
     spa_bridge_shutdown(ctx);
+    IedServer_stopThreadless(ctx->server);
+    IedServer_destroy(ctx->server);
+    ctx->server = NULL;
     return 0;
 }
 

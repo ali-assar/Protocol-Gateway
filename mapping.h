@@ -55,3 +55,4 @@ typedef struct {
 bool load_mapping_csv(const char* path, MapTable* out_tbl, char* errbuf, size_t errlen);
 bool load_spa_mapping_csv(const char* path, MapTable* out_tbl, char* errbuf, size_t errlen);
 void free_mapping(MapTable* t);
+int map_row_set_path(MapRow* row, const char* path);

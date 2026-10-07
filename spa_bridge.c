@@ -325,6 +325,12 @@ static bool spa_pick_command_type(const MapBinding* binding, char* cmd_out, size
         return true;
     }
 
+    if (row->cdc == CDC_DPC && row->bit_index < 0) {
+        const char* command = binding->pending_value ? row->spa_cmd_open : row->spa_cmd_close;
+        if (!command[0]) return false;
+        snprintf(cmd_out, cmd_sz, "%s", command);
+        return true;
+    }
     if (row->spa_cmd_open[0]) {
         snprintf(cmd_out, cmd_sz, "%s", row->spa_cmd_open);
         return true;
@@ -350,6 +356,10 @@ static bool spa_resolve_pending_value(const MapBinding* binding, int32_t rawValu
     }
     if (row->cdc == CDC_SPC) {
         *out_val = (rawValue != 0) ? 1u : 0u;
+        return true;
+    }
+    if (row->cdc == CDC_DPC && row->bit_index < 0) {
+        *out_val = spa_dpc_command_is_on(rawValue) ? 1u : 0u;
         return true;
     }
     if (row->bit_index >= 0) {
@@ -411,6 +421,21 @@ static bool spa_schedule_pending_write(SpaBridge* bridge,
     return scheduled;
 }
 
+bool spa_bridge_command(ServerCtx* ctx, const char* control_path, int32_t value)
+{
+    if (!ctx || !ctx->spa_bridge || !control_path)
+        return false;
+    for (size_t i = 0; i < ctx->map_binding_count; ++i) {
+        MapBinding* binding = &ctx->map_bindings[i];
+        if (binding->row && binding->attribute &&
+            strcmp(binding->row->iec_path, control_path) == 0 &&
+            strcasecmp(binding->row->fc, "CO") == 0)
+            return spa_schedule_pending_write(ctx->spa_bridge, ctx,
+                                               binding->attribute, NULL, value);
+    }
+    return false;
+}
+
 static void spa_schedule_pulse_reset_if_due(SpaBridge* bridge, MapBinding* binding, uint64_t now_ms)
 {
     if (!bridge || !binding)
@@ -457,47 +482,6 @@ static bool spa_send_write(SpaBridge* bridge, const MapRow* row, const char* cmd
 
     char rx[512];
     return spa_transact(bridge, tx, rx, sizeof(rx));
-}
-
-static void spa_reflect_control_value(ServerCtx* ctx, DataObject* control_object, int32_t rawValue)
-{
-    if (!ctx || !control_object || !ctx->map_bindings)
-        return;
-
-    for (size_t i = 0; i < ctx->map_binding_count; ++i) {
-        MapBinding* binding = &ctx->map_bindings[i];
-        if (!binding->row || !binding->attribute)
-            continue;
-        if (binding->row->backend != MAP_BACKEND_SPA)
-            continue;
-        if (strcasecmp(binding->row->fc, "ST") != 0)
-            continue;
-
-        DataObject* binding_control = spa_ensure_control_object(binding);
-        if (binding_control != control_object)
-            continue;
-
-        uint16_t reflected = 0;
-
-        if (binding->row->bit_index >= 0) {
-            reflected = (uint16_t)((rawValue >> binding->row->bit_index) & 0x1);
-        } else {
-            switch (binding->row->cdc) {
-                case CDC_DPC:
-                    reflected = (uint16_t)(rawValue & 0x3);
-                    break;
-                case CDC_SPC:
-                case CDC_SPS:
-                    reflected = (rawValue != 0) ? 1u : 0u;
-                    break;
-                default:
-                    reflected = (uint16_t)rawValue;
-                    break;
-            }
-        }
-
-        fieldbus_binding_apply_uint16(ctx, binding, reflected);
-    }
 }
 
 static CheckHandlerResult spa_control_check_handler(ControlAction action, void* parameter,
@@ -561,12 +545,12 @@ static ControlHandlerResult spa_control_operate_handler(ControlAction action,
     bool scheduled = false;
     if (bridge)
         scheduled = spa_schedule_pending_write(bridge, ctx, NULL, control_object, rawValue);
-    if (!scheduled && bridge)
+    if (!scheduled)
         fprintf(stderr, "SPA: control operate scheduling failed\n");
 
-    spa_reflect_control_value(ctx, control_object, rawValue);
-    fprintf(stderr, "SPA: control operate accepted\n");
-    return CONTROL_RESULT_OK;
+    if (scheduled)
+        fprintf(stderr, "SPA: control operate accepted\n");
+    return scheduled ? CONTROL_RESULT_OK : CONTROL_RESULT_FAILED;
 }
 
 static void spa_configure_ctl_model(ServerCtx* ctx, MapBinding* binding)

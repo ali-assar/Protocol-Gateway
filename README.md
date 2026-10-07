@@ -33,6 +33,8 @@ This project builds a **dynamic IEC 61850 MMS server** from an SCL / ICD file: l
 
 ## Building
 
+IEC 101/104 integration, point mapping, and examples: [docs/IEC60870.md](docs/IEC60870.md).
+
 **Native Linux build:** see **[docs/BUILD_AND_RUN.md](docs/BUILD_AND_RUN.md)** (exports, `PATH`, run examples).
 
 Run from this directory (or `make -C /path/to/dyn-io-server`):

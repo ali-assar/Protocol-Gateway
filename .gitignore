@@ -4,6 +4,7 @@ iec61850_csv_server
 *.a
 *.so
 *.log
+/build/
 server.log
 dyn.log
 

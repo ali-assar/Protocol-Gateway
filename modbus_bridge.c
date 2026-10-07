@@ -81,9 +81,6 @@ static bool write_all(int fd, const uint8_t* buf, size_t len);
 static bool read_exact(int fd, uint8_t* buf, size_t len, int timeout_ms);
 
 static DataObject* modbus_ensure_control_object(MapBinding* binding);
-static void modbus_reflect_control_value(ServerCtx* ctx,
-                                         DataObject* control_object,
-                                         int32_t rawValue);
 static void modbus_debug_reference(ModelNode* node, char* buf, size_t len);
 
 typedef struct ModbusReadGroup {
@@ -169,6 +166,8 @@ static bool modbus_resolve_pending_value(const MapBinding* binding, int32_t rawV
                     *out_value = 0u;
             } else if (binding->row->cdc == CDC_SPC) {
                 *out_value = (rawValue != 0) ? 1u : 0u;
+            } else if (binding->row->cdc == CDC_DPC) {
+                *out_value = modbus_dpc_command_is_on(rawValue) ? 1u : 0u;
             } else if (binding->row->bit_index >= 0) {
                 *out_value = (uint16_t)((rawValue >> binding->row->bit_index) & 0x1);
             } else {
@@ -471,6 +470,21 @@ static bool modbus_schedule_pending_write(ModbusBridge* bridge,
     return scheduled;
 }
 
+bool modbus_bridge_command(ServerCtx* ctx, const char* control_path, int32_t value)
+{
+    if (!ctx || !ctx->modbus_bridge || !control_path)
+        return false;
+    for (size_t i = 0; i < ctx->map_binding_count; ++i) {
+        MapBinding* binding = &ctx->map_bindings[i];
+        if (binding->row && binding->attribute &&
+            strcmp(binding->row->iec_path, control_path) == 0 &&
+            strcasecmp(binding->row->fc, "CO") == 0)
+            return modbus_schedule_pending_write(ctx->modbus_bridge, ctx,
+                                                  binding->attribute, NULL, value);
+    }
+    return false;
+}
+
 static void modbus_update_binding_value(ServerCtx* ctx, MapBinding* binding, uint16_t rawValue)
 {
     fieldbus_binding_apply_uint16(ctx, binding, rawValue);
@@ -703,7 +717,7 @@ static ControlHandlerResult modbus_control_operate_handler(ControlAction action,
     bool scheduled = false;
     if (bridge)
         scheduled = modbus_schedule_pending_write(bridge, ctx, NULL, control_object, rawValue);
-    if (!scheduled && bridge)
+    if (!scheduled)
         fprintf(stderr, "⚠️  Modbus: control operate scheduling failed\n");
 
     char objRef[192];
@@ -711,11 +725,10 @@ static ControlHandlerResult modbus_control_operate_handler(ControlAction action,
     CTRL_LOG("[CMD] control_operate object=%s raw=%d scheduled=%d\n",
             objRef, rawValue, scheduled ? 1 : 0);
 
-    modbus_reflect_control_value(ctx, control_object, rawValue);
-
-    fprintf(stderr, "ℹ️  Modbus: control operate accepted for %s value=%d\n",
-            objRef, rawValue);
-    return CONTROL_RESULT_OK;
+    if (scheduled)
+        fprintf(stderr, "ℹ️  Modbus: control operate accepted for %s value=%d\n",
+                objRef, rawValue);
+    return scheduled ? CONTROL_RESULT_OK : CONTROL_RESULT_FAILED;
 }
 
 static void modbus_configure_ctl_model(ServerCtx* ctx, MapBinding* binding)
@@ -1122,48 +1135,6 @@ static void apply_modbus_value(ModbusBridge* bridge, MapBinding* binding, uint16
         return;
 
     modbus_update_binding_value(bridge->ctx, binding, rawValue);
-}
-
-static void modbus_reflect_control_value(ServerCtx* ctx,
-                                         DataObject* control_object,
-                                         int32_t rawValue)
-{
-    if (!ctx || !control_object || !ctx->map_bindings)
-        return;
-
-    for (size_t i = 0; i < ctx->map_binding_count; ++i) {
-        MapBinding* binding = &ctx->map_bindings[i];
-        if (!binding->row || !binding->attribute)
-            continue;
-
-        if (strcasecmp(binding->row->fc, "ST") != 0)
-            continue;
-
-        DataObject* binding_control = modbus_ensure_control_object(binding);
-        if (binding_control != control_object)
-            continue;
-
-        uint16_t reflected = 0;
-
-        if (binding->row->bit_index >= 0) {
-            reflected = (uint16_t)((rawValue >> binding->row->bit_index) & 0x1);
-        } else {
-            switch (binding->row->cdc) {
-                case CDC_DPC:
-                    reflected = (uint16_t)(rawValue & 0x3);
-                    break;
-                case CDC_SPC:
-                case CDC_SPS:
-                    reflected = (rawValue != 0) ? 1u : 0u;
-                    break;
-                default:
-                    reflected = (uint16_t)rawValue;
-                    break;
-            }
-        }
-
-        modbus_update_binding_value(ctx, binding, reflected);
-    }
 }
 
 static void* modbus_thread_main(void* arg)

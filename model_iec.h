@@ -10,6 +10,7 @@
 #include "iec61850_server.h"
 #include "iec61850_model.h"
 #include "mapping.h"
+#include "iec60870_bridge.h"
 #include <pthread.h>
 
 typedef struct MapBinding {
@@ -83,8 +84,9 @@ typedef struct ServerCtx {
 } ServerCtx;
 
 int build_model_from_icd(ServerCtx* ctx);
-int start_server(ServerCtx* ctx, int tcp_port);
+int start_server(ServerCtx* ctx, int tcp_port, const Iec60870Options* iec60870_options);
 int resolve_mapping_bindings(ServerCtx* ctx);
+DataAttribute* serverctx_resolve_attribute(ServerCtx* ctx, const char* path);
 void dump_model(IedModel* model); // optional debug helper
 
 void fieldbus_binding_apply_uint16(ServerCtx* ctx, MapBinding* binding, uint16_t rawValue);
