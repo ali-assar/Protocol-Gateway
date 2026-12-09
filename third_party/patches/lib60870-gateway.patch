@@ -1,0 +1,3056 @@
+diff --git a/lib60870-C/CMakeLists.txt b/lib60870-C/CMakeLists.txt
+index 6541401..73120e8 100644
+--- a/lib60870-C/CMakeLists.txt
++++ b/lib60870-C/CMakeLists.txt
+@@ -35,6 +35,17 @@ option(BUILD_TESTS "Build the tests" ON)
+ 
+ if(BUILD_HAL)
+ 
++# The applications use OpenSSL for IEC 104 TLS. Keep the upstream mbedTLS
++# integration available for standalone builds that supply its dependency.
++if(NOT TARGET OpenSSL::SSL)
++    find_package(OpenSSL QUIET)
++endif()
++if(TARGET OpenSSL::SSL)
++    set(WITH_MBEDTLS 0)
++    set(WITH_MBEDTLS3 0)
++    set(WITH_OPENSSL 1)
++    message(STATUS "lib60870-C: OpenSSL TLS enabled")
++else()
+ ## Detect mbedtls dependency folders. Accept folder names with patch/minor suffixes
+ set(MBEDTLS_DIR "")
+ file(GLOB MBEDTLS_2_28_CANDIDATES "${CMAKE_CURRENT_LIST_DIR}/dependencies/mbedtls-2.28*")
+@@ -56,6 +67,8 @@ else()
+ 	message("NOTE: mbedtls 2.28 or 3.6 is required for TLS support and secure authentication!")
+ endif()
+ 
++endif()
++
+ endif(BUILD_HAL)
+ 
+ include_directories(
+@@ -67,6 +80,10 @@ include_directories(
+     ${CMAKE_CURRENT_LIST_DIR}/src/hal/inc
+ )
+ 
++if(WITH_OPENSSL)
++    include_directories(${OPENSSL_INCLUDE_DIR})
++    add_definitions(-DCONFIG_CS104_SUPPORT_TLS=1)
++else()
+ if(MBEDTLS_DIR)
+ 	# choose appropriate HAL adapter (mbedtls vs mbedtls3)
+ 	if(WITH_MBEDTLS3)
+@@ -87,6 +104,8 @@ if(MBEDTLS_DIR)
+ 	add_definitions(-DMBEDTLS_CONFIG_FILE="mbedtls_config.h")
+ endif()
+ 
++endif()
++
+ 
+ set(API_HEADERS 
+ 	${CMAKE_CURRENT_LIST_DIR}/src/hal/inc/hal_time.h 
+diff --git a/lib60870-C/COPYING b/lib60870-C/COPYING
+new file mode 100644
+index 0000000..94a9ed0
+--- /dev/null
++++ b/lib60870-C/COPYING
+@@ -0,0 +1,674 @@
++                    GNU GENERAL PUBLIC LICENSE
++                       Version 3, 29 June 2007
++
++ Copyright (C) 2007 Free Software Foundation, Inc. <http://fsf.org/>
++ Everyone is permitted to copy and distribute verbatim copies
++ of this license document, but changing it is not allowed.
++
++                            Preamble
++
++  The GNU General Public License is a free, copyleft license for
++software and other kinds of works.
++
++  The licenses for most software and other practical works are designed
++to take away your freedom to share and change the works.  By contrast,
++the GNU General Public License is intended to guarantee your freedom to
++share and change all versions of a program--to make sure it remains free
++software for all its users.  We, the Free Software Foundation, use the
++GNU General Public License for most of our software; it applies also to
++any other work released this way by its authors.  You can apply it to
++your programs, too.
++
++  When we speak of free software, we are referring to freedom, not
++price.  Our General Public Licenses are designed to make sure that you
++have the freedom to distribute copies of free software (and charge for
++them if you wish), that you receive source code or can get it if you
++want it, that you can change the software or use pieces of it in new
++free programs, and that you know you can do these things.
++
++  To protect your rights, we need to prevent others from denying you
++these rights or asking you to surrender the rights.  Therefore, you have
++certain responsibilities if you distribute copies of the software, or if
++you modify it: responsibilities to respect the freedom of others.
++
++  For example, if you distribute copies of such a program, whether
++gratis or for a fee, you must pass on to the recipients the same
++freedoms that you received.  You must make sure that they, too, receive
++or can get the source code.  And you must show them these terms so they
++know their rights.
++
++  Developers that use the GNU GPL protect your rights with two steps:
++(1) assert copyright on the software, and (2) offer you this License
++giving you legal permission to copy, distribute and/or modify it.
++
++  For the developers' and authors' protection, the GPL clearly explains
++that there is no warranty for this free software.  For both users' and
++authors' sake, the GPL requires that modified versions be marked as
++changed, so that their problems will not be attributed erroneously to
++authors of previous versions.
++
++  Some devices are designed to deny users access to install or run
++modified versions of the software inside them, although the manufacturer
++can do so.  This is fundamentally incompatible with the aim of
++protecting users' freedom to change the software.  The systematic
++pattern of such abuse occurs in the area of products for individuals to
++use, which is precisely where it is most unacceptable.  Therefore, we
++have designed this version of the GPL to prohibit the practice for those
++products.  If such problems arise substantially in other domains, we
++stand ready to extend this provision to those domains in future versions
++of the GPL, as needed to protect the freedom of users.
++
++  Finally, every program is threatened constantly by software patents.
++States should not allow patents to restrict development and use of
++software on general-purpose computers, but in those that do, we wish to
++avoid the special danger that patents applied to a free program could
++make it effectively proprietary.  To prevent this, the GPL assures that
++patents cannot be used to render the program non-free.
++
++  The precise terms and conditions for copying, distribution and
++modification follow.
++
++                       TERMS AND CONDITIONS
++
++  0. Definitions.
++
++  "This License" refers to version 3 of the GNU General Public License.
++
++  "Copyright" also means copyright-like laws that apply to other kinds of
++works, such as semiconductor masks.
++
++  "The Program" refers to any copyrightable work licensed under this
++License.  Each licensee is addressed as "you".  "Licensees" and
++"recipients" may be individuals or organizations.
++
++  To "modify" a work means to copy from or adapt all or part of the work
++in a fashion requiring copyright permission, other than the making of an
++exact copy.  The resulting work is called a "modified version" of the
++earlier work or a work "based on" the earlier work.
++
++  A "covered work" means either the unmodified Program or a work based
++on the Program.
++
++  To "propagate" a work means to do anything with it that, without
++permission, would make you directly or secondarily liable for
++infringement under applicable copyright law, except executing it on a
++computer or modifying a private copy.  Propagation includes copying,
++distribution (with or without modification), making available to the
++public, and in some countries other activities as well.
++
++  To "convey" a work means any kind of propagation that enables other
++parties to make or receive copies.  Mere interaction with a user through
++a computer network, with no transfer of a copy, is not conveying.
++
++  An interactive user interface displays "Appropriate Legal Notices"
++to the extent that it includes a convenient and prominently visible
++feature that (1) displays an appropriate copyright notice, and (2)
++tells the user that there is no warranty for the work (except to the
++extent that warranties are provided), that licensees may convey the
++work under this License, and how to view a copy of this License.  If
++the interface presents a list of user commands or options, such as a
++menu, a prominent item in the list meets this criterion.
++
++  1. Source Code.
++
++  The "source code" for a work means the preferred form of the work
++for making modifications to it.  "Object code" means any non-source
++form of a work.
++
++  A "Standard Interface" means an interface that either is an official
++standard defined by a recognized standards body, or, in the case of
++interfaces specified for a particular programming language, one that
++is widely used among developers working in that language.
++
++  The "System Libraries" of an executable work include anything, other
++than the work as a whole, that (a) is included in the normal form of
++packaging a Major Component, but which is not part of that Major
++Component, and (b) serves only to enable use of the work with that
++Major Component, or to implement a Standard Interface for which an
++implementation is available to the public in source code form.  A
++"Major Component", in this context, means a major essential component
++(kernel, window system, and so on) of the specific operating system
++(if any) on which the executable work runs, or a compiler used to
++produce the work, or an object code interpreter used to run it.
++
++  The "Corresponding Source" for a work in object code form means all
++the source code needed to generate, install, and (for an executable
++work) run the object code and to modify the work, including scripts to
++control those activities.  However, it does not include the work's
++System Libraries, or general-purpose tools or generally available free
++programs which are used unmodified in performing those activities but
++which are not part of the work.  For example, Corresponding Source
++includes interface definition files associated with source files for
++the work, and the source code for shared libraries and dynamically
++linked subprograms that the work is specifically designed to require,
++such as by intimate data communication or control flow between those
++subprograms and other parts of the work.
++
++  The Corresponding Source need not include anything that users
++can regenerate automatically from other parts of the Corresponding
++Source.
++
++  The Corresponding Source for a work in source code form is that
++same work.
++
++  2. Basic Permissions.
++
++  All rights granted under this License are granted for the term of
++copyright on the Program, and are irrevocable provided the stated
++conditions are met.  This License explicitly affirms your unlimited
++permission to run the unmodified Program.  The output from running a
++covered work is covered by this License only if the output, given its
++content, constitutes a covered work.  This License acknowledges your
++rights of fair use or other equivalent, as provided by copyright law.
++
++  You may make, run and propagate covered works that you do not
++convey, without conditions so long as your license otherwise remains
++in force.  You may convey covered works to others for the sole purpose
++of having them make modifications exclusively for you, or provide you
++with facilities for running those works, provided that you comply with
++the terms of this License in conveying all material for which you do
++not control copyright.  Those thus making or running the covered works
++for you must do so exclusively on your behalf, under your direction
++and control, on terms that prohibit them from making any copies of
++your copyrighted material outside their relationship with you.
++
++  Conveying under any other circumstances is permitted solely under
++the conditions stated below.  Sublicensing is not allowed; section 10
++makes it unnecessary.
++
++  3. Protecting Users' Legal Rights From Anti-Circumvention Law.
++
++  No covered work shall be deemed part of an effective technological
++measure under any applicable law fulfilling obligations under article
++11 of the WIPO copyright treaty adopted on 20 December 1996, or
++similar laws prohibiting or restricting circumvention of such
++measures.
++
++  When you convey a covered work, you waive any legal power to forbid
++circumvention of technological measures to the extent such circumvention
++is effected by exercising rights under this License with respect to
++the covered work, and you disclaim any intention to limit operation or
++modification of the work as a means of enforcing, against the work's
++users, your or third parties' legal rights to forbid circumvention of
++technological measures.
++
++  4. Conveying Verbatim Copies.
++
++  You may convey verbatim copies of the Program's source code as you
++receive it, in any medium, provided that you conspicuously and
++appropriately publish on each copy an appropriate copyright notice;
++keep intact all notices stating that this License and any
++non-permissive terms added in accord with section 7 apply to the code;
++keep intact all notices of the absence of any warranty; and give all
++recipients a copy of this License along with the Program.
++
++  You may charge any price or no price for each copy that you convey,
++and you may offer support or warranty protection for a fee.
++
++  5. Conveying Modified Source Versions.
++
++  You may convey a work based on the Program, or the modifications to
++produce it from the Program, in the form of source code under the
++terms of section 4, provided that you also meet all of these conditions:
++
++    a) The work must carry prominent notices stating that you modified
++    it, and giving a relevant date.
++
++    b) The work must carry prominent notices stating that it is
++    released under this License and any conditions added under section
++    7.  This requirement modifies the requirement in section 4 to
++    "keep intact all notices".
++
++    c) You must license the entire work, as a whole, under this
++    License to anyone who comes into possession of a copy.  This
++    License will therefore apply, along with any applicable section 7
++    additional terms, to the whole of the work, and all its parts,
++    regardless of how they are packaged.  This License gives no
++    permission to license the work in any other way, but it does not
++    invalidate such permission if you have separately received it.
++
++    d) If the work has interactive user interfaces, each must display
++    Appropriate Legal Notices; however, if the Program has interactive
++    interfaces that do not display Appropriate Legal Notices, your
++    work need not make them do so.
++
++  A compilation of a covered work with other separate and independent
++works, which are not by their nature extensions of the covered work,
++and which are not combined with it such as to form a larger program,
++in or on a volume of a storage or distribution medium, is called an
++"aggregate" if the compilation and its resulting copyright are not
++used to limit the access or legal rights of the compilation's users
++beyond what the individual works permit.  Inclusion of a covered work
++in an aggregate does not cause this License to apply to the other
++parts of the aggregate.
++
++  6. Conveying Non-Source Forms.
++
++  You may convey a covered work in object code form under the terms
++of sections 4 and 5, provided that you also convey the
++machine-readable Corresponding Source under the terms of this License,
++in one of these ways:
++
++    a) Convey the object code in, or embodied in, a physical product
++    (including a physical distribution medium), accompanied by the
++    Corresponding Source fixed on a durable physical medium
++    customarily used for software interchange.
++
++    b) Convey the object code in, or embodied in, a physical product
++    (including a physical distribution medium), accompanied by a
++    written offer, valid for at least three years and valid for as
++    long as you offer spare parts or customer support for that product
++    model, to give anyone who possesses the object code either (1) a
++    copy of the Corresponding Source for all the software in the
++    product that is covered by this License, on a durable physical
++    medium customarily used for software interchange, for a price no
++    more than your reasonable cost of physically performing this
++    conveying of source, or (2) access to copy the
++    Corresponding Source from a network server at no charge.
++
++    c) Convey individual copies of the object code with a copy of the
++    written offer to provide the Corresponding Source.  This
++    alternative is allowed only occasionally and noncommercially, and
++    only if you received the object code with such an offer, in accord
++    with subsection 6b.
++
++    d) Convey the object code by offering access from a designated
++    place (gratis or for a charge), and offer equivalent access to the
++    Corresponding Source in the same way through the same place at no
++    further charge.  You need not require recipients to copy the
++    Corresponding Source along with the object code.  If the place to
++    copy the object code is a network server, the Corresponding Source
++    may be on a different server (operated by you or a third party)
++    that supports equivalent copying facilities, provided you maintain
++    clear directions next to the object code saying where to find the
++    Corresponding Source.  Regardless of what server hosts the
++    Corresponding Source, you remain obligated to ensure that it is
++    available for as long as needed to satisfy these requirements.
++
++    e) Convey the object code using peer-to-peer transmission, provided
++    you inform other peers where the object code and Corresponding
++    Source of the work are being offered to the general public at no
++    charge under subsection 6d.
++
++  A separable portion of the object code, whose source code is excluded
++from the Corresponding Source as a System Library, need not be
++included in conveying the object code work.
++
++  A "User Product" is either (1) a "consumer product", which means any
++tangible personal property which is normally used for personal, family,
++or household purposes, or (2) anything designed or sold for incorporation
++into a dwelling.  In determining whether a product is a consumer product,
++doubtful cases shall be resolved in favor of coverage.  For a particular
++product received by a particular user, "normally used" refers to a
++typical or common use of that class of product, regardless of the status
++of the particular user or of the way in which the particular user
++actually uses, or expects or is expected to use, the product.  A product
++is a consumer product regardless of whether the product has substantial
++commercial, industrial or non-consumer uses, unless such uses represent
++the only significant mode of use of the product.
++
++  "Installation Information" for a User Product means any methods,
++procedures, authorization keys, or other information required to install
++and execute modified versions of a covered work in that User Product from
++a modified version of its Corresponding Source.  The information must
++suffice to ensure that the continued functioning of the modified object
++code is in no case prevented or interfered with solely because
++modification has been made.
++
++  If you convey an object code work under this section in, or with, or
++specifically for use in, a User Product, and the conveying occurs as
++part of a transaction in which the right of possession and use of the
++User Product is transferred to the recipient in perpetuity or for a
++fixed term (regardless of how the transaction is characterized), the
++Corresponding Source conveyed under this section must be accompanied
++by the Installation Information.  But this requirement does not apply
++if neither you nor any third party retains the ability to install
++modified object code on the User Product (for example, the work has
++been installed in ROM).
++
++  The requirement to provide Installation Information does not include a
++requirement to continue to provide support service, warranty, or updates
++for a work that has been modified or installed by the recipient, or for
++the User Product in which it has been modified or installed.  Access to a
++network may be denied when the modification itself materially and
++adversely affects the operation of the network or violates the rules and
++protocols for communication across the network.
++
++  Corresponding Source conveyed, and Installation Information provided,
++in accord with this section must be in a format that is publicly
++documented (and with an implementation available to the public in
++source code form), and must require no special password or key for
++unpacking, reading or copying.
++
++  7. Additional Terms.
++
++  "Additional permissions" are terms that supplement the terms of this
++License by making exceptions from one or more of its conditions.
++Additional permissions that are applicable to the entire Program shall
++be treated as though they were included in this License, to the extent
++that they are valid under applicable law.  If additional permissions
++apply only to part of the Program, that part may be used separately
++under those permissions, but the entire Program remains governed by
++this License without regard to the additional permissions.
++
++  When you convey a copy of a covered work, you may at your option
++remove any additional permissions from that copy, or from any part of
++it.  (Additional permissions may be written to require their own
++removal in certain cases when you modify the work.)  You may place
++additional permissions on material, added by you to a covered work,
++for which you have or can give appropriate copyright permission.
++
++  Notwithstanding any other provision of this License, for material you
++add to a covered work, you may (if authorized by the copyright holders of
++that material) supplement the terms of this License with terms:
++
++    a) Disclaiming warranty or limiting liability differently from the
++    terms of sections 15 and 16 of this License; or
++
++    b) Requiring preservation of specified reasonable legal notices or
++    author attributions in that material or in the Appropriate Legal
++    Notices displayed by works containing it; or
++
++    c) Prohibiting misrepresentation of the origin of that material, or
++    requiring that modified versions of such material be marked in
++    reasonable ways as different from the original version; or
++
++    d) Limiting the use for publicity purposes of names of licensors or
++    authors of the material; or
++
++    e) Declining to grant rights under trademark law for use of some
++    trade names, trademarks, or service marks; or
++
++    f) Requiring indemnification of licensors and authors of that
++    material by anyone who conveys the material (or modified versions of
++    it) with contractual assumptions of liability to the recipient, for
++    any liability that these contractual assumptions directly impose on
++    those licensors and authors.
++
++  All other non-permissive additional terms are considered "further
++restrictions" within the meaning of section 10.  If the Program as you
++received it, or any part of it, contains a notice stating that it is
++governed by this License along with a term that is a further
++restriction, you may remove that term.  If a license document contains
++a further restriction but permits relicensing or conveying under this
++License, you may add to a covered work material governed by the terms
++of that license document, provided that the further restriction does
++not survive such relicensing or conveying.
++
++  If you add terms to a covered work in accord with this section, you
++must place, in the relevant source files, a statement of the
++additional terms that apply to those files, or a notice indicating
++where to find the applicable terms.
++
++  Additional terms, permissive or non-permissive, may be stated in the
++form of a separately written license, or stated as exceptions;
++the above requirements apply either way.
++
++  8. Termination.
++
++  You may not propagate or modify a covered work except as expressly
++provided under this License.  Any attempt otherwise to propagate or
++modify it is void, and will automatically terminate your rights under
++this License (including any patent licenses granted under the third
++paragraph of section 11).
++
++  However, if you cease all violation of this License, then your
++license from a particular copyright holder is reinstated (a)
++provisionally, unless and until the copyright holder explicitly and
++finally terminates your license, and (b) permanently, if the copyright
++holder fails to notify you of the violation by some reasonable means
++prior to 60 days after the cessation.
++
++  Moreover, your license from a particular copyright holder is
++reinstated permanently if the copyright holder notifies you of the
++violation by some reasonable means, this is the first time you have
++received notice of violation of this License (for any work) from that
++copyright holder, and you cure the violation prior to 30 days after
++your receipt of the notice.
++
++  Termination of your rights under this section does not terminate the
++licenses of parties who have received copies or rights from you under
++this License.  If your rights have been terminated and not permanently
++reinstated, you do not qualify to receive new licenses for the same
++material under section 10.
++
++  9. Acceptance Not Required for Having Copies.
++
++  You are not required to accept this License in order to receive or
++run a copy of the Program.  Ancillary propagation of a covered work
++occurring solely as a consequence of using peer-to-peer transmission
++to receive a copy likewise does not require acceptance.  However,
++nothing other than this License grants you permission to propagate or
++modify any covered work.  These actions infringe copyright if you do
++not accept this License.  Therefore, by modifying or propagating a
++covered work, you indicate your acceptance of this License to do so.
++
++  10. Automatic Licensing of Downstream Recipients.
++
++  Each time you convey a covered work, the recipient automatically
++receives a license from the original licensors, to run, modify and
++propagate that work, subject to this License.  You are not responsible
++for enforcing compliance by third parties with this License.
++
++  An "entity transaction" is a transaction transferring control of an
++organization, or substantially all assets of one, or subdividing an
++organization, or merging organizations.  If propagation of a covered
++work results from an entity transaction, each party to that
++transaction who receives a copy of the work also receives whatever
++licenses to the work the party's predecessor in interest had or could
++give under the previous paragraph, plus a right to possession of the
++Corresponding Source of the work from the predecessor in interest, if
++the predecessor has it or can get it with reasonable efforts.
++
++  You may not impose any further restrictions on the exercise of the
++rights granted or affirmed under this License.  For example, you may
++not impose a license fee, royalty, or other charge for exercise of
++rights granted under this License, and you may not initiate litigation
++(including a cross-claim or counterclaim in a lawsuit) alleging that
++any patent claim is infringed by making, using, selling, offering for
++sale, or importing the Program or any portion of it.
++
++  11. Patents.
++
++  A "contributor" is a copyright holder who authorizes use under this
++License of the Program or a work on which the Program is based.  The
++work thus licensed is called the contributor's "contributor version".
++
++  A contributor's "essential patent claims" are all patent claims
++owned or controlled by the contributor, whether already acquired or
++hereafter acquired, that would be infringed by some manner, permitted
++by this License, of making, using, or selling its contributor version,
++but do not include claims that would be infringed only as a
++consequence of further modification of the contributor version.  For
++purposes of this definition, "control" includes the right to grant
++patent sublicenses in a manner consistent with the requirements of
++this License.
++
++  Each contributor grants you a non-exclusive, worldwide, royalty-free
++patent license under the contributor's essential patent claims, to
++make, use, sell, offer for sale, import and otherwise run, modify and
++propagate the contents of its contributor version.
++
++  In the following three paragraphs, a "patent license" is any express
++agreement or commitment, however denominated, not to enforce a patent
++(such as an express permission to practice a patent or covenant not to
++sue for patent infringement).  To "grant" such a patent license to a
++party means to make such an agreement or commitment not to enforce a
++patent against the party.
++
++  If you convey a covered work, knowingly relying on a patent license,
++and the Corresponding Source of the work is not available for anyone
++to copy, free of charge and under the terms of this License, through a
++publicly available network server or other readily accessible means,
++then you must either (1) cause the Corresponding Source to be so
++available, or (2) arrange to deprive yourself of the benefit of the
++patent license for this particular work, or (3) arrange, in a manner
++consistent with the requirements of this License, to extend the patent
++license to downstream recipients.  "Knowingly relying" means you have
++actual knowledge that, but for the patent license, your conveying the
++covered work in a country, or your recipient's use of the covered work
++in a country, would infringe one or more identifiable patents in that
++country that you have reason to believe are valid.
++
++  If, pursuant to or in connection with a single transaction or
++arrangement, you convey, or propagate by procuring conveyance of, a
++covered work, and grant a patent license to some of the parties
++receiving the covered work authorizing them to use, propagate, modify
++or convey a specific copy of the covered work, then the patent license
++you grant is automatically extended to all recipients of the covered
++work and works based on it.
++
++  A patent license is "discriminatory" if it does not include within
++the scope of its coverage, prohibits the exercise of, or is
++conditioned on the non-exercise of one or more of the rights that are
++specifically granted under this License.  You may not convey a covered
++work if you are a party to an arrangement with a third party that is
++in the business of distributing software, under which you make payment
++to the third party based on the extent of your activity of conveying
++the work, and under which the third party grants, to any of the
++parties who would receive the covered work from you, a discriminatory
++patent license (a) in connection with copies of the covered work
++conveyed by you (or copies made from those copies), or (b) primarily
++for and in connection with specific products or compilations that
++contain the covered work, unless you entered into that arrangement,
++or that patent license was granted, prior to 28 March 2007.
++
++  Nothing in this License shall be construed as excluding or limiting
++any implied license or other defenses to infringement that may
++otherwise be available to you under applicable patent law.
++
++  12. No Surrender of Others' Freedom.
++
++  If conditions are imposed on you (whether by court order, agreement or
++otherwise) that contradict the conditions of this License, they do not
++excuse you from the conditions of this License.  If you cannot convey a
++covered work so as to satisfy simultaneously your obligations under this
++License and any other pertinent obligations, then as a consequence you may
++not convey it at all.  For example, if you agree to terms that obligate you
++to collect a royalty for further conveying from those to whom you convey
++the Program, the only way you could satisfy both those terms and this
++License would be to refrain entirely from conveying the Program.
++
++  13. Use with the GNU Affero General Public License.
++
++  Notwithstanding any other provision of this License, you have
++permission to link or combine any covered work with a work licensed
++under version 3 of the GNU Affero General Public License into a single
++combined work, and to convey the resulting work.  The terms of this
++License will continue to apply to the part which is the covered work,
++but the special requirements of the GNU Affero General Public License,
++section 13, concerning interaction through a network will apply to the
++combination as such.
++
++  14. Revised Versions of this License.
++
++  The Free Software Foundation may publish revised and/or new versions of
++the GNU General Public License from time to time.  Such new versions will
++be similar in spirit to the present version, but may differ in detail to
++address new problems or concerns.
++
++  Each version is given a distinguishing version number.  If the
++Program specifies that a certain numbered version of the GNU General
++Public License "or any later version" applies to it, you have the
++option of following the terms and conditions either of that numbered
++version or of any later version published by the Free Software
++Foundation.  If the Program does not specify a version number of the
++GNU General Public License, you may choose any version ever published
++by the Free Software Foundation.
++
++  If the Program specifies that a proxy can decide which future
++versions of the GNU General Public License can be used, that proxy's
++public statement of acceptance of a version permanently authorizes you
++to choose that version for the Program.
++
++  Later license versions may give you additional or different
++permissions.  However, no additional obligations are imposed on any
++author or copyright holder as a result of your choosing to follow a
++later version.
++
++  15. Disclaimer of Warranty.
++
++  THERE IS NO WARRANTY FOR THE PROGRAM, TO THE EXTENT PERMITTED BY
++APPLICABLE LAW.  EXCEPT WHEN OTHERWISE STATED IN WRITING THE COPYRIGHT
++HOLDERS AND/OR OTHER PARTIES PROVIDE THE PROGRAM "AS IS" WITHOUT WARRANTY
++OF ANY KIND, EITHER EXPRESSED OR IMPLIED, INCLUDING, BUT NOT LIMITED TO,
++THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++PURPOSE.  THE ENTIRE RISK AS TO THE QUALITY AND PERFORMANCE OF THE PROGRAM
++IS WITH YOU.  SHOULD THE PROGRAM PROVE DEFECTIVE, YOU ASSUME THE COST OF
++ALL NECESSARY SERVICING, REPAIR OR CORRECTION.
++
++  16. Limitation of Liability.
++
++  IN NO EVENT UNLESS REQUIRED BY APPLICABLE LAW OR AGREED TO IN WRITING
++WILL ANY COPYRIGHT HOLDER, OR ANY OTHER PARTY WHO MODIFIES AND/OR CONVEYS
++THE PROGRAM AS PERMITTED ABOVE, BE LIABLE TO YOU FOR DAMAGES, INCLUDING ANY
++GENERAL, SPECIAL, INCIDENTAL OR CONSEQUENTIAL DAMAGES ARISING OUT OF THE
++USE OR INABILITY TO USE THE PROGRAM (INCLUDING BUT NOT LIMITED TO LOSS OF
++DATA OR DATA BEING RENDERED INACCURATE OR LOSSES SUSTAINED BY YOU OR THIRD
++PARTIES OR A FAILURE OF THE PROGRAM TO OPERATE WITH ANY OTHER PROGRAMS),
++EVEN IF SUCH HOLDER OR OTHER PARTY HAS BEEN ADVISED OF THE POSSIBILITY OF
++SUCH DAMAGES.
++
++  17. Interpretation of Sections 15 and 16.
++
++  If the disclaimer of warranty and limitation of liability provided
++above cannot be given local legal effect according to their terms,
++reviewing courts shall apply local law that most closely approximates
++an absolute waiver of all civil liability in connection with the
++Program, unless a warranty or assumption of liability accompanies a
++copy of the Program in return for a fee.
++
++                     END OF TERMS AND CONDITIONS
++
++            How to Apply These Terms to Your New Programs
++
++  If you develop a new program, and you want it to be of the greatest
++possible use to the public, the best way to achieve this is to make it
++free software which everyone can redistribute and change under these terms.
++
++  To do so, attach the following notices to the program.  It is safest
++to attach them to the start of each source file to most effectively
++state the exclusion of warranty; and each file should have at least
++the "copyright" line and a pointer to where the full notice is found.
++
++    <one line to give the program's name and a brief idea of what it does.>
++    Copyright (C) <year>  <name of author>
++
++    This program is free software: you can redistribute it and/or modify
++    it under the terms of the GNU General Public License as published by
++    the Free Software Foundation, either version 3 of the License, or
++    (at your option) any later version.
++
++    This program is distributed in the hope that it will be useful,
++    but WITHOUT ANY WARRANTY; without even the implied warranty of
++    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++    GNU General Public License for more details.
++
++    You should have received a copy of the GNU General Public License
++    along with this program.  If not, see <http://www.gnu.org/licenses/>.
++
++Also add information on how to contact you by electronic and paper mail.
++
++  If the program does terminal interaction, make it output a short
++notice like this when it starts in an interactive mode:
++
++    <program>  Copyright (C) <year>  <name of author>
++    This program comes with ABSOLUTELY NO WARRANTY; for details type `show w'.
++    This is free software, and you are welcome to redistribute it
++    under certain conditions; type `show c' for details.
++
++The hypothetical commands `show w' and `show c' should show the appropriate
++parts of the General Public License.  Of course, your program's commands
++might be different; for a GUI interface, you would use an "about box".
++
++  You should also get your employer (if you work as a programmer) or school,
++if any, to sign a "copyright disclaimer" for the program, if necessary.
++For more information on this, and how to apply and follow the GNU GPL, see
++<http://www.gnu.org/licenses/>.
++
++  The GNU General Public License does not permit incorporating your program
++into proprietary programs.  If your program is a subroutine library, you
++may consider it more useful to permit linking proprietary applications with
++the library.  If this is what you want to do, use the GNU Lesser General
++Public License instead of this License.  But first, please read
++<http://www.gnu.org/philosophy/why-not-lgpl.html>.
+diff --git a/lib60870-C/config/lib60870_config.h b/lib60870-C/config/lib60870_config.h
+index 0db192b..6a12d05 100644
+--- a/lib60870-C/config/lib60870_config.h
++++ b/lib60870-C/config/lib60870_config.h
+@@ -28,7 +28,7 @@
+  * smaller so more then thus number of messages can be stored in the message queue
+  */
+ #ifndef CONFIG_CS104_MESSAGE_QUEUE_SIZE
+-#define CONFIG_CS104_MESSAGE_QUEUE_SIZE 100
++#define CONFIG_CS104_MESSAGE_QUEUE_SIZE 4096
+ #endif
+ 
+ /**
+@@ -39,7 +39,7 @@
+  * For each queued message about 256 bytes of memory are required.
+  */
+ #ifndef CONFIG_CS104_MESSAGE_QUEUE_HIGH_PRIO_SIZE
+-#define CONFIG_CS104_MESSAGE_QUEUE_HIGH_PRIO_SIZE 50
++#define CONFIG_CS104_MESSAGE_QUEUE_HIGH_PRIO_SIZE 1024
+ #endif
+ 
+ /**
+diff --git a/lib60870-C/dependencies/README b/lib60870-C/dependencies/README
+new file mode 100755
+index 0000000..40a869d
+--- /dev/null
++++ b/lib60870-C/dependencies/README
+@@ -0,0 +1,8 @@
++README
++------
++
++Please add optional dependencies in this folder
++
++For TLS support with mbedtls download the source tarball of version 2.28.x and extract here in the subfolder
++
++Rename the extracted mbedtls folder to mbedtls-2.28 (otherwise the build script cannot find the folder and will compile the library without TLS support).
+diff --git a/lib60870-C/src/CMakeLists.txt b/lib60870-C/src/CMakeLists.txt
+index aa420ab..56150e1 100644
+--- a/lib60870-C/src/CMakeLists.txt
++++ b/lib60870-C/src/CMakeLists.txt
+@@ -118,6 +118,11 @@ add_definitions(-DLIB60870_HAS_TLS_SUPPORT=1)
+ 
+ ENDIF(WITH_MBEDTLS3)
+ 
++IF(WITH_OPENSSL)
++list (APPEND library_SRCS ./hal/tls/openssl/tls_openssl.c)
++add_definitions(-DLIB60870_HAS_TLS_SUPPORT=1)
++ENDIF(WITH_OPENSSL)
++
+ include (GenerateExportHeader)
+ 
+ set(RES_FILES "")
+@@ -178,6 +183,11 @@ IF(MSVC)
+   target_link_libraries(lib60870 ws2_32 iphlpapi bcrypt)
+ ENDIF(MSVC)
+ 
++if(WITH_OPENSSL)
++    target_link_libraries(lib60870 OpenSSL::SSL OpenSSL::Crypto)
++    target_link_libraries(lib60870-shared OpenSSL::SSL OpenSSL::Crypto)
++endif()
++
+ install (TARGETS lib60870 lib60870-shared
+ 	RUNTIME DESTINATION bin COMPONENT Applications
+ 	ARCHIVE DESTINATION lib COMPONENT Libraries
+diff --git a/lib60870-C/src/hal/CMakeLists.txt b/lib60870-C/src/hal/CMakeLists.txt
+index 9742bec..c24142d 100644
+--- a/lib60870-C/src/hal/CMakeLists.txt
++++ b/lib60870-C/src/hal/CMakeLists.txt
+@@ -1,231 +1,241 @@
+-cmake_minimum_required(VERSION 3.5.1)
+-
+-# automagically detect if we should cross-compile
+-if(DEFINED ENV{TOOLCHAIN})
+-    set(CMAKE_C_COMPILER        $ENV{TOOLCHAIN}gcc)
+-    set(CMAKE_CXX_COMPILER      $ENV{TOOLCHAIN}g++)
+-    set(CMAKE_AR        "$ENV{TOOLCHAIN}ar" CACHE FILEPATH "CW archiver" FORCE)
+-endif()
+-
+-project(hal)
+-
+-set(LIBHAL_VERSION_MAJOR "2")
+-set(LIBHAL_VERSION_MINOR "2")
+-set(LIBHAL_VERSION_PATCH "0")
+-
+-# feature checks
+-include(CheckLibraryExists)
+-
+-# check if we are on a little or a big endian
+-include (TestBigEndian)
+-test_big_endian(PLATFORM_IS_BIGENDIAN)
+-
+-if(WIN32)
+-
+-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/winpcap/Lib/wpcap.lib")
+-message("Found winpcap -> compile ethernet HAL layer (required for GOOSE/SV support)")
+-set(WITH_WPCAP 1)
+-include_directories("${CMAKE_CURRENT_SOURCE_DIR}/../third_party/winpcap/Include")
+-else()
+-message("winpcap not found -> skip ethernet HAL layer (no L2 GOOSE/SV support)")
+-endif()
+-
+-endif(WIN32)
+-
+-include_directories(
+-    ${CMAKE_CURRENT_LIST_DIR}/inc
+-)
+-
+-set (libhal_linux_SRCS
+- ${CMAKE_CURRENT_LIST_DIR}/socket/linux/socket_linux.c
+- ${CMAKE_CURRENT_LIST_DIR}/ethernet/linux/ethernet_linux.c
+- ${CMAKE_CURRENT_LIST_DIR}/thread/linux/thread_linux.c
+- ${CMAKE_CURRENT_LIST_DIR}/filesystem/linux/file_provider_linux.c
+- ${CMAKE_CURRENT_LIST_DIR}/time/unix/time.c
+- ${CMAKE_CURRENT_LIST_DIR}/serial/linux/serial_port_linux.c
+- ${CMAKE_CURRENT_LIST_DIR}/memory/lib_memory.c
+-)
+-
+-set (libhal_windows_SRCS
+- ${CMAKE_CURRENT_LIST_DIR}/socket/win32/socket_win32.c
+- ${CMAKE_CURRENT_LIST_DIR}/thread/win32/thread_win32.c
+- ${CMAKE_CURRENT_LIST_DIR}/filesystem/win32/file_provider_win32.c
+- ${CMAKE_CURRENT_LIST_DIR}/time/win32/time.c
+- ${CMAKE_CURRENT_LIST_DIR}/serial/win32/serial_port_win32.c
+- ${CMAKE_CURRENT_LIST_DIR}/memory/lib_memory.c
+-)
+-
+-if(WITH_WPCAP)
+-set (libhal_windows_SRCS ${libhal_windows_SRCS}
+- ${CMAKE_CURRENT_LIST_DIR}/ethernet/win32/ethernet_win32.c
+-)
+-endif(WITH_WPCAP)
+-
+-set (libhal_bsd_SRCS
+- ${CMAKE_CURRENT_LIST_DIR}/socket/bsd/socket_bsd.c
+- ${CMAKE_CURRENT_LIST_DIR}/ethernet/bsd/ethernet_bsd.c
+- ${CMAKE_CURRENT_LIST_DIR}/thread/bsd/thread_bsd.c
+- ${CMAKE_CURRENT_LIST_DIR}/filesystem/linux/file_provider_linux.c
+- ${CMAKE_CURRENT_LIST_DIR}/time/unix/time.c
+- ${CMAKE_CURRENT_LIST_DIR}/memory/lib_memory.c
+-)
+-
+-set (libhal_macos_SRCS
+- ${CMAKE_CURRENT_LIST_DIR}/socket/bsd/socket_bsd.c
+- ${CMAKE_CURRENT_LIST_DIR}/ethernet/bsd/ethernet_bsd.c
+- ${CMAKE_CURRENT_LIST_DIR}/thread/macos/thread_macos.c
+- ${CMAKE_CURRENT_LIST_DIR}/filesystem/linux/file_provider_linux.c
+- ${CMAKE_CURRENT_LIST_DIR}/time/unix/time.c
+- ${CMAKE_CURRENT_LIST_DIR}/memory/lib_memory.c
+-)
+-
+-IF(WIN32)
+-
+-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/winpcap/Lib/wpcap.lib")
+-message("Found winpcap -> can compile with GOOSE support")
+-set(WITH_WPCAP 1)
+-endif()
+-
+-set (libhal_SRCS
+-    ${libhal_windows_SRCS}
+-)
+-
+-IF(MSVC)
+-set_source_files_properties(${libhal_SRCS}
+-                                       PROPERTIES LANGUAGE CXX)
+-ENDIF()
+-
+-ELSEIF(UNIX)
+-IF(APPLE)
+-set (libhal_SRCS
+-    ${libhal_macos_SRCS}
+-)
+-ELSEIF(${CMAKE_SYSTEM_NAME} MATCHES "FreeBSD")
+-set (libhal_SRCS
+-    ${libhal_bsd_SRCS}
+-)
+-ELSE()
+-set (libhal_SRCS
+-    ${libhal_linux_SRCS}
+-)
+-ENDIF(APPLE)
+-ENDIF(WIN32)
+-
+-#set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fPIC" )
+-#set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fPIC" )
+-
+-if(WITH_MBEDTLS)
+-message("Found mbedtls 2.28 -> can compile HAL with TLS 1.2 support")
+-set(WITH_MBEDTLS 1)
+-endif(WITH_MBEDTLS)
+-
+-if (WITH_MBEDTLS3)
+-message("Found mbedtls 3.6 -> can compile HAL with TLS 1.3 support")
+-set(WITH_MBEDTLS3 1)
+-endif(WITH_MBEDTLS3)
+-
+-if(WITH_MBEDTLS)
+-include_directories(
+-	${CMAKE_CURRENT_LIST_DIR}/tls/mbedtls
+-    ${MBEDTLS_INCLUDE_DIR}
+-)
+-
+-if(CONFIG_USE_EXTERNAL_MBEDTLS_DYNLIB)
+-link_directories(${CONFIG_EXTERNAL_MBEDTLS_DYNLIB_PATH})
+-else()
+-file(GLOB tls_SRCS ${CMAKE_CURRENT_LIST_DIR}/../third_party/mbedtls/mbedtls-2.28/library/*.c)
+-endif(CONFIG_USE_EXTERNAL_MBEDTLS_DYNLIB)
+-
+-add_definitions(-DMBEDTLS_CONFIG_FILE="mbedtls_config.h")
+-
+-set (libhal_SRCS ${libhal_SRCS}
+-  ${CMAKE_CURRENT_LIST_DIR}/tls/mbedtls/tls_mbedtls.c
+-)
+-
+-IF(MSVC)
+-set_source_files_properties(${libhal_SRCS}
+-                                       PROPERTIES LANGUAGE CXX)
+-ENDIF()
+-
+-list (APPEND libhal_SRCS ${tls_SRCS})
+-
+-endif(WITH_MBEDTLS)
+-
+-if(WITH_MBEDTLS3)
+-include_directories(
+-	${CMAKE_CURRENT_LIST_DIR}/tls/mbedtls3
+-    ${MBEDTLS_INCLUDE_DIR}
+-)
+-
+-if(CONFIG_USE_EXTERNAL_MBEDTLS_DYNLIB)
+-link_directories(${CONFIG_EXTERNAL_MBEDTLS_DYNLIB_PATH})
+-else()
+-file(GLOB tls_SRCS ${CMAKE_CURRENT_LIST_DIR}/../third_party/mbedtls/mbedtls-3.6.0/library/*.c)
+-endif(CONFIG_USE_EXTERNAL_MBEDTLS_DYNLIB)
+-
+-add_definitions(-DMBEDTLS_CONFIG_FILE="mbedtls_config.h")
+-
+-set (libhal_SRCS ${libhal_SRCS}
+-  ${CMAKE_CURRENT_LIST_DIR}/tls/mbedtls3/tls_mbedtls.c
+-)
+-
+-IF(MSVC)
+-set_source_files_properties(${libhal_SRCS}
+-                                       PROPERTIES LANGUAGE CXX)
+-ENDIF()
+-
+-list (APPEND libhal_SRCS ${tls_SRCS})
+-endif(WITH_MBEDTLS3)
+-
+-add_library (hal STATIC ${libhal_SRCS})
+-
+-add_library (hal-shared STATIC ${libhal_SRCS})
+-
+-target_compile_definitions(hal-shared PRIVATE EXPORT_FUNCTIONS_FOR_DLL)
+-
+-SET_TARGET_PROPERTIES(hal-shared PROPERTIES
+-  COMPILE_FLAGS "-fPIC"
+-)
+-
+-IF(UNIX)
+-    target_link_libraries (hal
+-        -lpthread
+-        -lrt
+-    )
+-ENDIF(UNIX)
+-
+-IF(CONFIG_USE_EXTERNAL_MBEDTLS_DYNLIB)
+-  target_link_libraries(hal mbedcrypto mbedx509 mbedtls)
+-ENDIF(CONFIG_USE_EXTERNAL_MBEDTLS_DYNLIB)
+-
+-IF(MINGW)
+-  target_link_libraries(hal ws2_32 iphlpapi bcrypt)
+-  message("Building with MinGW")
+-ENDIF(MINGW)
+-
+-IF (MSVC)
+-  target_link_libraries(hal bcrypt)
+-  target_link_libraries(hal-shared bcrypt)
+-ENDIF()
+-
+-iF(WITH_WPCAP)
+-target_link_libraries(hal
+-	${CMAKE_CURRENT_SOURCE_DIR}/../third_party/winpcap/Lib/wpcap.lib
+-	${CMAKE_CURRENT_SOURCE_DIR}/../third_party/winpcap/Lib/packet.lib
+-)
+-ENDIF(WITH_WPCAP)
+-
+-set(BINDIR "bin")
+-set(LIBDIR "lib")
+-if(UNIX)
+-    # GNUInstallDirs is required for Debian multiarch
+-    include(GNUInstallDirs)
+-    set(LIBDIR ${CMAKE_INSTALL_LIBDIR})
+-    set(BINDIR ${CMAKE_INSTALL_BINDIR})
+-endif()
+-
+-install (TARGETS hal hal-shared
+-	RUNTIME DESTINATION ${BINDIR} COMPONENT Applications
+-	ARCHIVE DESTINATION ${LIBDIR} COMPONENT Libraries
+-    LIBRARY DESTINATION ${LIBDIR} COMPONENT Libraries
+-)
++cmake_minimum_required(VERSION 3.5.1)
++
++# automagically detect if we should cross-compile
++if(DEFINED ENV{TOOLCHAIN})
++    set(CMAKE_C_COMPILER        $ENV{TOOLCHAIN}gcc)
++    set(CMAKE_CXX_COMPILER      $ENV{TOOLCHAIN}g++)
++    set(CMAKE_AR        "$ENV{TOOLCHAIN}ar" CACHE FILEPATH "CW archiver" FORCE)
++endif()
++
++project(hal)
++
++set(LIBHAL_VERSION_MAJOR "2")
++set(LIBHAL_VERSION_MINOR "2")
++set(LIBHAL_VERSION_PATCH "0")
++
++# feature checks
++include(CheckLibraryExists)
++
++# check if we are on a little or a big endian
++include (TestBigEndian)
++test_big_endian(PLATFORM_IS_BIGENDIAN)
++
++if(WIN32)
++
++if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/winpcap/Lib/wpcap.lib")
++message("Found winpcap -> compile ethernet HAL layer (required for GOOSE/SV support)")
++set(WITH_WPCAP 1)
++include_directories("${CMAKE_CURRENT_SOURCE_DIR}/../third_party/winpcap/Include")
++else()
++message("winpcap not found -> skip ethernet HAL layer (no L2 GOOSE/SV support)")
++endif()
++
++endif(WIN32)
++
++include_directories(
++    ${CMAKE_CURRENT_LIST_DIR}/inc
++)
++
++set (libhal_linux_SRCS
++ ${CMAKE_CURRENT_LIST_DIR}/socket/linux/socket_linux.c
++ ${CMAKE_CURRENT_LIST_DIR}/ethernet/linux/ethernet_linux.c
++ ${CMAKE_CURRENT_LIST_DIR}/thread/linux/thread_linux.c
++ ${CMAKE_CURRENT_LIST_DIR}/filesystem/linux/file_provider_linux.c
++ ${CMAKE_CURRENT_LIST_DIR}/time/unix/time.c
++ ${CMAKE_CURRENT_LIST_DIR}/serial/linux/serial_port_linux.c
++ ${CMAKE_CURRENT_LIST_DIR}/memory/lib_memory.c
++)
++
++set (libhal_windows_SRCS
++ ${CMAKE_CURRENT_LIST_DIR}/socket/win32/socket_win32.c
++ ${CMAKE_CURRENT_LIST_DIR}/thread/win32/thread_win32.c
++ ${CMAKE_CURRENT_LIST_DIR}/filesystem/win32/file_provider_win32.c
++ ${CMAKE_CURRENT_LIST_DIR}/time/win32/time.c
++ ${CMAKE_CURRENT_LIST_DIR}/serial/win32/serial_port_win32.c
++ ${CMAKE_CURRENT_LIST_DIR}/memory/lib_memory.c
++)
++
++if(WITH_WPCAP)
++set (libhal_windows_SRCS ${libhal_windows_SRCS}
++ ${CMAKE_CURRENT_LIST_DIR}/ethernet/win32/ethernet_win32.c
++)
++endif(WITH_WPCAP)
++
++set (libhal_bsd_SRCS
++ ${CMAKE_CURRENT_LIST_DIR}/socket/bsd/socket_bsd.c
++ ${CMAKE_CURRENT_LIST_DIR}/ethernet/bsd/ethernet_bsd.c
++ ${CMAKE_CURRENT_LIST_DIR}/thread/bsd/thread_bsd.c
++ ${CMAKE_CURRENT_LIST_DIR}/filesystem/linux/file_provider_linux.c
++ ${CMAKE_CURRENT_LIST_DIR}/time/unix/time.c
++ ${CMAKE_CURRENT_LIST_DIR}/memory/lib_memory.c
++)
++
++set (libhal_macos_SRCS
++ ${CMAKE_CURRENT_LIST_DIR}/socket/bsd/socket_bsd.c
++ ${CMAKE_CURRENT_LIST_DIR}/ethernet/bsd/ethernet_bsd.c
++ ${CMAKE_CURRENT_LIST_DIR}/thread/macos/thread_macos.c
++ ${CMAKE_CURRENT_LIST_DIR}/filesystem/linux/file_provider_linux.c
++ ${CMAKE_CURRENT_LIST_DIR}/time/unix/time.c
++ ${CMAKE_CURRENT_LIST_DIR}/memory/lib_memory.c
++)
++
++IF(WIN32)
++
++if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/winpcap/Lib/wpcap.lib")
++message("Found winpcap -> can compile with GOOSE support")
++set(WITH_WPCAP 1)
++endif()
++
++set (libhal_SRCS
++    ${libhal_windows_SRCS}
++)
++
++IF(MSVC)
++set_source_files_properties(${libhal_SRCS}
++                                       PROPERTIES LANGUAGE CXX)
++ENDIF()
++
++ELSEIF(UNIX)
++IF(APPLE)
++set (libhal_SRCS
++    ${libhal_macos_SRCS}
++)
++ELSEIF(${CMAKE_SYSTEM_NAME} MATCHES "FreeBSD")
++set (libhal_SRCS
++    ${libhal_bsd_SRCS}
++)
++ELSE()
++set (libhal_SRCS
++    ${libhal_linux_SRCS}
++)
++ENDIF(APPLE)
++ENDIF(WIN32)
++
++#set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fPIC" )
++#set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fPIC" )
++
++if(WITH_MBEDTLS)
++message("Found mbedtls 2.28 -> can compile HAL with TLS 1.2 support")
++set(WITH_MBEDTLS 1)
++endif(WITH_MBEDTLS)
++
++if (WITH_MBEDTLS3)
++message("Found mbedtls 3.6 -> can compile HAL with TLS 1.3 support")
++set(WITH_MBEDTLS3 1)
++endif(WITH_MBEDTLS3)
++
++if(WITH_MBEDTLS)
++include_directories(
++	${CMAKE_CURRENT_LIST_DIR}/tls/mbedtls
++    ${MBEDTLS_INCLUDE_DIR}
++)
++
++if(CONFIG_USE_EXTERNAL_MBEDTLS_DYNLIB)
++link_directories(${CONFIG_EXTERNAL_MBEDTLS_DYNLIB_PATH})
++else()
++file(GLOB tls_SRCS ${CMAKE_CURRENT_LIST_DIR}/../third_party/mbedtls/mbedtls-2.28/library/*.c)
++endif(CONFIG_USE_EXTERNAL_MBEDTLS_DYNLIB)
++
++add_definitions(-DMBEDTLS_CONFIG_FILE="mbedtls_config.h")
++
++set (libhal_SRCS ${libhal_SRCS}
++  ${CMAKE_CURRENT_LIST_DIR}/tls/mbedtls/tls_mbedtls.c
++)
++
++IF(MSVC)
++set_source_files_properties(${libhal_SRCS}
++                                       PROPERTIES LANGUAGE CXX)
++ENDIF()
++
++list (APPEND libhal_SRCS ${tls_SRCS})
++
++endif(WITH_MBEDTLS)
++
++if(WITH_MBEDTLS3)
++include_directories(
++	${CMAKE_CURRENT_LIST_DIR}/tls/mbedtls3
++    ${MBEDTLS_INCLUDE_DIR}
++)
++
++if(CONFIG_USE_EXTERNAL_MBEDTLS_DYNLIB)
++link_directories(${CONFIG_EXTERNAL_MBEDTLS_DYNLIB_PATH})
++else()
++file(GLOB tls_SRCS ${CMAKE_CURRENT_LIST_DIR}/../third_party/mbedtls/mbedtls-3.6.0/library/*.c)
++endif(CONFIG_USE_EXTERNAL_MBEDTLS_DYNLIB)
++
++add_definitions(-DMBEDTLS_CONFIG_FILE="mbedtls_config.h")
++
++set (libhal_SRCS ${libhal_SRCS}
++  ${CMAKE_CURRENT_LIST_DIR}/tls/mbedtls3/tls_mbedtls.c
++)
++
++IF(MSVC)
++set_source_files_properties(${libhal_SRCS}
++                                       PROPERTIES LANGUAGE CXX)
++ENDIF()
++
++list (APPEND libhal_SRCS ${tls_SRCS})
++endif(WITH_MBEDTLS3)
++
++if(WITH_OPENSSL)
++    list(APPEND libhal_SRCS ${CMAKE_CURRENT_LIST_DIR}/tls/openssl/tls_openssl.c)
++    add_definitions(-DCONFIG_CS104_SUPPORT_TLS=1)
++endif()
++
++add_library (hal STATIC ${libhal_SRCS})
++
++add_library (hal-shared STATIC ${libhal_SRCS})
++
++target_compile_definitions(hal-shared PRIVATE EXPORT_FUNCTIONS_FOR_DLL)
++
++SET_TARGET_PROPERTIES(hal-shared PROPERTIES
++  COMPILE_FLAGS "-fPIC"
++)
++
++IF(UNIX)
++    target_link_libraries (hal
++        -lpthread
++        -lrt
++    )
++ENDIF(UNIX)
++
++IF(CONFIG_USE_EXTERNAL_MBEDTLS_DYNLIB)
++  target_link_libraries(hal mbedcrypto mbedx509 mbedtls)
++ENDIF(CONFIG_USE_EXTERNAL_MBEDTLS_DYNLIB)
++
++if(WITH_OPENSSL)
++    target_link_libraries(hal PUBLIC OpenSSL::SSL OpenSSL::Crypto)
++    target_link_libraries(hal-shared PUBLIC OpenSSL::SSL OpenSSL::Crypto)
++endif()
++
++IF(MINGW)
++  target_link_libraries(hal ws2_32 iphlpapi bcrypt)
++  message("Building with MinGW")
++ENDIF(MINGW)
++
++IF (MSVC)
++  target_link_libraries(hal bcrypt)
++  target_link_libraries(hal-shared bcrypt)
++ENDIF()
++
++iF(WITH_WPCAP)
++target_link_libraries(hal
++	${CMAKE_CURRENT_SOURCE_DIR}/../third_party/winpcap/Lib/wpcap.lib
++	${CMAKE_CURRENT_SOURCE_DIR}/../third_party/winpcap/Lib/packet.lib
++)
++ENDIF(WITH_WPCAP)
++
++set(BINDIR "bin")
++set(LIBDIR "lib")
++if(UNIX)
++    # GNUInstallDirs is required for Debian multiarch
++    include(GNUInstallDirs)
++    set(LIBDIR ${CMAKE_INSTALL_LIBDIR})
++    set(BINDIR ${CMAKE_INSTALL_BINDIR})
++endif()
++
++install (TARGETS hal hal-shared
++	RUNTIME DESTINATION ${BINDIR} COMPONENT Applications
++	ARCHIVE DESTINATION ${LIBDIR} COMPONENT Libraries
++    LIBRARY DESTINATION ${LIBDIR} COMPONENT Libraries
++)
+diff --git a/lib60870-C/src/hal/inc/hal_serial.h b/lib60870-C/src/hal/inc/hal_serial.h
+index a02a1a1..7552646 100644
+--- a/lib60870-C/src/hal/inc/hal_serial.h
++++ b/lib60870-C/src/hal/inc/hal_serial.h
+@@ -12,6 +12,20 @@
+ 
+ #include "hal_base.h"
+ 
++/* Keep lib60870's serial HAL private when linked with static libiec61850,
++ * which exports a different implementation of the same SerialPort API. */
++#define SerialPort_create Lib60870SerialPort_create
++#define SerialPort_destroy Lib60870SerialPort_destroy
++#define SerialPort_open Lib60870SerialPort_open
++#define SerialPort_close Lib60870SerialPort_close
++#define SerialPort_getBaudRate Lib60870SerialPort_getBaudRate
++#define SerialPort_setTimeout Lib60870SerialPort_setTimeout
++#define SerialPort_discardInBuffer Lib60870SerialPort_discardInBuffer
++#define SerialPort_readByte Lib60870SerialPort_readByte
++#define SerialPort_write Lib60870SerialPort_write
++#define SerialPort_getLastError Lib60870SerialPort_getLastError
++#define SerialPort_setTxEnableCallback Lib60870SerialPort_setTxEnableCallback
++
+ #ifdef __cplusplus
+ extern "C" {
+ #endif
+@@ -38,6 +52,12 @@ extern "C" {
+ 
+ typedef struct sSerialPort* SerialPort;
+ 
++/* Local Linux HAL extension for externally controlled half-duplex RS-485. */
++typedef void (*SerialPort_TxEnableCallback)(void* parameter, bool enabled);
++
++PAL_API void
++SerialPort_setTxEnableCallback(SerialPort self, SerialPort_TxEnableCallback callback, void* parameter);
++
+ typedef enum {
+     SERIAL_PORT_ERROR_NONE = 0,
+     SERIAL_PORT_ERROR_INVALID_ARGUMENT = 1,
+diff --git a/lib60870-C/src/hal/serial/linux/serial_port_linux.c b/lib60870-C/src/hal/serial/linux/serial_port_linux.c
+index d226cfd..28e2b1c 100644
+--- a/lib60870-C/src/hal/serial/linux/serial_port_linux.c
++++ b/lib60870-C/src/hal/serial/linux/serial_port_linux.c
+@@ -12,6 +12,7 @@
+ #include <stdlib.h>
+ #include <stdio.h>
+ #include <string.h>
++#include <errno.h>
+ #include <termios.h>
+ #include <fcntl.h>
+ #include <unistd.h>
+@@ -31,6 +32,8 @@ struct sSerialPort {
+     uint64_t lastSentTime;
+     struct timeval timeout;
+     SerialPortError lastError;
++    SerialPort_TxEnableCallback txEnableCallback;
++    void* txEnableParameter;
+ };
+ 
+ SerialPort
+@@ -49,11 +52,21 @@ SerialPort_create(const char* interfaceName, int baudRate, uint8_t dataBits, cha
+         self->timeout.tv_usec = 100000; /* 100 ms */
+         strncpy(self->interfaceName, interfaceName, 99);
+         self->lastError = SERIAL_PORT_ERROR_NONE;
++        self->txEnableCallback = NULL;
++        self->txEnableParameter = NULL;
+     }
+ 
+     return self;
+ }
+ 
++void
++SerialPort_setTxEnableCallback(SerialPort self, SerialPort_TxEnableCallback callback, void* parameter)
++{
++    if (!self) return;
++    self->txEnableCallback = callback;
++    self->txEnableParameter = parameter;
++}
++
+ void
+ SerialPort_destroy(SerialPort self)
+ {
+@@ -232,7 +245,8 @@ SerialPort_readByte(SerialPort self)
+     FD_ZERO(&set);
+     FD_SET(self->fd, &set);
+ 
+-    int ret = select(self->fd + 1, &set, NULL, NULL, &(self->timeout));
++    struct timeval timeout = self->timeout;
++    int ret = select(self->fd + 1, &set, NULL, NULL, &timeout);
+ 
+     if (ret == -1) {
+         self->lastError = SERIAL_PORT_ERROR_UNKNOWN;
+@@ -241,24 +255,40 @@ SerialPort_readByte(SerialPort self)
+     else if (ret == 0)
+         return -1;
+     else {
+-        read(self->fd, (char*) buf, 1);
+-
+-        return (int) buf[0];
++        ssize_t received = read(self->fd, (char*) buf, 1);
++        if (received == 1)
++            return (int)buf[0];
++        if (received < 0 && errno != EAGAIN && errno != EINTR)
++            self->lastError = SERIAL_PORT_ERROR_UNKNOWN;
++        return -1;
+     }
+ }
+ 
+ int
+ SerialPort_write(SerialPort self, uint8_t* buffer, int startPos, int bufSize)
+ {
+-    /* TODO assure minimum line idle time? */
+-
++    if (!self || self->fd < 0 || !buffer || startPos < 0 || bufSize < 0)
++        return -1;
+     self->lastError = SERIAL_PORT_ERROR_NONE;
+-
+-    ssize_t result = write(self->fd, buffer + startPos, bufSize);
+-
+-    tcdrain(self->fd);
++    if (self->txEnableCallback)
++        self->txEnableCallback(self->txEnableParameter, true);
++
++    int written = 0;
++    while (written < bufSize) {
++        ssize_t result = write(self->fd, buffer + startPos + written, (size_t)(bufSize - written));
++        if (result < 0 && errno == EINTR) continue;
++        if (result <= 0) {
++            self->lastError = SERIAL_PORT_ERROR_UNKNOWN;
++            break;
++        }
++        written += (int)result;
++    }
++    if (tcdrain(self->fd) != 0)
++        self->lastError = SERIAL_PORT_ERROR_UNKNOWN;
++    if (self->txEnableCallback)
++        self->txEnableCallback(self->txEnableParameter, false);
+ 
+     self->lastSentTime = Hal_getMonotonicTimeInMs();
+ 
+-    return result;
++    return self->lastError == SERIAL_PORT_ERROR_NONE ? written : -1;
+ }
+diff --git a/lib60870-C/src/hal/serial/win32/serial_port_win32.c b/lib60870-C/src/hal/serial/win32/serial_port_win32.c
+index 246c015..811e923 100644
+--- a/lib60870-C/src/hal/serial/win32/serial_port_win32.c
++++ b/lib60870-C/src/hal/serial/win32/serial_port_win32.c
+@@ -14,6 +14,7 @@
+ 
+ #include <stdint.h>
+ #include <stdio.h>
++#include <string.h>
+ 
+ #include <windows.h>
+ 
+@@ -34,6 +35,31 @@ struct sSerialPort {
+ 	SerialPortError lastError;
+ };
+ 
++static bool
++isComDeviceName(const char* name)
++{
++    if (name == NULL) return false;
++
++    /* Already in Win32 device namespace (e.g. "\\.\COM42") */
++    if ((strncmp(name, "\\\\.\\", 4) == 0) || (strncmp(name, "//./", 4) == 0))
++        return false;
++
++    if (_strnicmp(name, "COM", 3) != 0)
++        return false;
++
++    const char* p = name + 3;
++    if (*p == '\0')
++        return false;
++
++    while (*p) {
++        if ((*p < '0') || (*p > '9'))
++            return false;
++        p++;
++    }
++
++    return true;
++}
++
+ SerialPort
+ SerialPort_create(const char* interfaceName, int baudRate, uint8_t dataBits, char parity, uint8_t stopBits)
+ {
+@@ -47,13 +73,45 @@ SerialPort_create(const char* interfaceName, int baudRate, uint8_t dataBits, cha
+ 		self->parity = parity;
+ 		self->lastSentTime = 0;
+ 		self->timeout = 100; /* 100 ms */
+-		strncpy(self->interfaceName, interfaceName, 100);
++        if (isComDeviceName(interfaceName)) {
++            _snprintf(self->interfaceName, sizeof(self->interfaceName), "\\\\.\\%s", interfaceName);
++            self->interfaceName[sizeof(self->interfaceName) - 1] = '\0';
++        }
++        else {
++            strncpy(self->interfaceName, interfaceName, sizeof(self->interfaceName) - 1);
++            self->interfaceName[sizeof(self->interfaceName) - 1] = '\0';
++        }
+ 		self->lastError = SERIAL_PORT_ERROR_NONE;
+ 	}
+ 
+ 	return self;
+ }
+ 
++/* Apply lib60870 SerialTransceiverFT12 timeouts to the COM port.
++ * Before this fix, only self->timeout was stored; ReadFile still used the
++ * COMMTIMEOUTS from SerialPort_open (100 ms inter-byte), while the stack
++ * calls SerialPort_setTimeout(300) for variable-length ASDU bodies — causing
++ * SYNC ERROR / partial frames on USB COM adapters. */
++static void
++applyCommTimeouts(SerialPort self, int timeoutMs)
++{
++	if (self->comPort == NULL || self->comPort == INVALID_HANDLE_VALUE)
++		return;
++
++	int t = timeoutMs;
++	if (t < 1)
++		t = 1;
++
++	COMMTIMEOUTS timeouts = { 0 };
++	timeouts.ReadIntervalTimeout = (DWORD)t;
++	timeouts.ReadTotalTimeoutMultiplier = 0;
++	timeouts.ReadTotalTimeoutConstant = (DWORD)t;
++	timeouts.WriteTotalTimeoutConstant = 100;
++	timeouts.WriteTotalTimeoutMultiplier = 10;
++
++	SetCommTimeouts(self->comPort, &timeouts);
++}
++
+ void
+ SerialPort_destroy(SerialPort self)
+ {
+@@ -69,8 +127,6 @@ SerialPort_destroy(SerialPort self)
+ bool
+ SerialPort_open(SerialPort self)
+ {
+-    COMMTIMEOUTS timeouts = { 0 };
+-
+ 	self->comPort = CreateFile(self->interfaceName, GENERIC_READ | GENERIC_WRITE,
+ 		0, NULL, OPEN_EXISTING, 0, NULL);
+ 
+@@ -154,18 +210,7 @@ SerialPort_open(SerialPort self)
+ 		goto exit_error;
+ 	}
+ 
+-	timeouts.ReadIntervalTimeout = 100;
+-	timeouts.ReadTotalTimeoutConstant = 50;
+-	timeouts.ReadTotalTimeoutMultiplier = 10;
+-	timeouts.WriteTotalTimeoutConstant = 100;
+-	timeouts.WriteTotalTimeoutMultiplier = 10;
+-
+-	status = SetCommTimeouts(self->comPort, &timeouts);
+-
+-	if (status == false) {
+-		self->lastError = SERIAL_PORT_ERROR_UNKNOWN;
+-		goto exit_error;
+-	}
++	applyCommTimeouts(self, self->timeout);
+ 
+ 	status = SetCommMask(self->comPort, EV_RXCHAR);
+ 
+@@ -215,6 +260,7 @@ void
+ SerialPort_setTimeout(SerialPort self, int timeout)
+ {
+ 	self->timeout = timeout;
++	applyCommTimeouts(self, timeout);
+ }
+ 
+ SerialPortError
+diff --git a/lib60870-C/src/hal/tls/openssl/tls_openssl.c b/lib60870-C/src/hal/tls/openssl/tls_openssl.c
+new file mode 100644
+index 0000000..7eefc8f
+--- /dev/null
++++ b/lib60870-C/src/hal/tls/openssl/tls_openssl.c
+@@ -0,0 +1,1414 @@
++/*
++ * tls_openssl.c
++ *
++ * TLS API for TCP/IP protocol stacks
++ *
++ * Copyright 2024
++ *
++ * Implementation of the TLS abstraction layer for OpenSSL
++ *
++ */
++
++// Windows + OpenSSL static: include applink FIRST to bridge CRT for file I/O
++#if defined(_WIN32) && defined(_MSC_VER)
++#include <openssl/applink.c>
++#endif
++
++#if defined(_WIN32)
++#include <winsock2.h>
++#endif
++
++#include <string.h>
++#include <openssl/ssl.h>
++#include <openssl/err.h>
++#include <openssl/x509.h>
++#include <openssl/x509_vfy.h>
++#include <openssl/pem.h>
++#include <openssl/evp.h>
++#include <openssl/bio.h>
++#include <time.h>
++
++#include "tls_socket.h"
++#include "hal_thread.h"
++#include "lib_memory.h"
++#include "hal_time.h"
++#include "linked_list.h"
++
++#define SEC_EVENT_ALARM 2
++#define SEC_EVENT_WARNING 1
++#define SEC_EVENT_INFO 0
++
++#ifndef CONFIG_DEBUG_TLS
++#define CONFIG_DEBUG_TLS 0
++#endif
++
++#if (CONFIG_DEBUG_TLS == 1)
++#define DEBUG_PRINT(appId, fmt, ...) fprintf(stderr, "%s: " fmt, appId, ## __VA_ARGS__)
++#else
++#define DEBUG_PRINT(fmt, ...) do {} while(0)
++#endif
++
++struct sTLSConfiguration {
++    SSL_CTX* ctx;
++    X509_STORE* store;
++    X509* ownCertificate;
++    EVP_PKEY* ownKey;
++    X509_CRL* crl;
++    
++    LinkedList /* <X509*> */ allowedCertificates;
++    
++    bool chainValidation;
++    bool allowOnlyKnownCertificates;
++    bool timeValidation;
++    int minKeyLengthInBits;
++    int maxCertificateSizeInBytes;
++    
++    /* TLS session renegotiation interval in milliseconds */
++    int renegotiationTimeInMs;
++    
++    /* TLS minimum version allowed (default: TLS_VERSION_TLS_1_2) */
++    TLSConfigVersion minVersion;
++    
++    /* TLS maximum version allowed (default: TLS_VERSION_NOT_SELECTED) */
++    TLSConfigVersion maxVersion;
++    
++    TLSConfiguration_EventHandler eventHandler;
++    void* eventHandlerParameter;
++    
++    /* time of the last CRL update */
++    uint64_t crlUpdated;
++    
++    bool setupComplete;
++    bool isClientMode;
++    
++    bool useSessionResumption;
++    int sessionResumptionInterval; /* session resumption interval in seconds */
++    
++    int* ciphersuites;
++    int maxCiphersuites;
++    int cipherSuiteCount;
++    bool cipherSuiteConfigured;
++};
++
++struct sTLSSocket {
++    SSL* ssl;
++    Socket socket;
++    TLSConfiguration tlsConfig;
++    bool storePeerCert;
++    uint8_t* peerCert;
++    int peerCertLength;
++    
++    /* time of last session renegotiation (used to calculate next renegotiation time) */
++    uint64_t lastRenegotiationTime;
++    
++    /* time of the last CRL update */
++    uint64_t crlUpdated;
++    int policyEventCode;
++};
++
++static void
++raiseSecurityEvent(TLSConfiguration config, TLSEventLevel eventCategory, int eventCode, const char* message, TLSSocket socket)
++{
++    if (config && config->eventHandler) {
++        config->eventHandler(config->eventHandlerParameter, eventCategory, eventCode, message, (TLSConnection)socket);
++    }
++}
++
++static int
++verifyCertificateCallback(int preverify_ok, X509_STORE_CTX* ctx)
++{
++    /* OpenSSL stores the SSL* in the store ctx at this index, NOT our pointer.
++     * We store our TLSSocket in the SSL's ex_data (in TLSSocket_create). */
++    int idx = SSL_get_ex_data_X509_STORE_CTX_idx();
++    SSL* ssl = (SSL*)X509_STORE_CTX_get_ex_data(ctx, idx);
++    if (!ssl) return 0;
++    TLSSocket self = (TLSSocket)SSL_get_ex_data(ssl, idx);
++    if (!self || !self->tlsConfig) {
++        return 0;
++    }
++    
++    TLSConfiguration config = self->tlsConfig;
++    X509* cert = X509_STORE_CTX_get_current_cert(ctx);
++    
++    if (!cert) {
++        return 0;
++    }
++    
++    /* Keep local policy checks active even when chain validation is disabled. */
++    if (config->chainValidation == false) {
++        X509_STORE_CTX_set_error(ctx, X509_V_OK);
++        preverify_ok = 1;
++    }
++
++    if (config->maxCertificateSizeInBytes > 0 &&
++        i2d_X509(cert, NULL) > config->maxCertificateSizeInBytes) {
++        self->policyEventCode = TLS_EVENT_CODE_ALM_CERT_SIZE_EXCEEDED;
++        X509_STORE_CTX_set_error(ctx, X509_V_ERR_APPLICATION_VERIFICATION);
++        return 0;
++    }
++
++    if (config->minKeyLengthInBits > 0) {
++        EVP_PKEY* publicKey = X509_get_pubkey(cert);
++        int keyBits = publicKey ? EVP_PKEY_bits(publicKey) : 0;
++        if (publicKey) EVP_PKEY_free(publicKey);
++        if (keyBits < config->minKeyLengthInBits) {
++            self->policyEventCode = TLS_EVENT_CODE_ALM_INSUFFICIENT_KEY_LENGTH;
++            X509_STORE_CTX_set_error(ctx, X509_V_ERR_APPLICATION_VERIFICATION);
++            return 0;
++        }
++    }
++
++    if (config->timeValidation) {
++        const ASN1_TIME* nb = X509_get_notBefore(cert);
++        const ASN1_TIME* na = X509_get_notAfter(cert);
++        time_t now = time(NULL);
++        if ((nb && X509_cmp_time(nb, &now) > 0) ||
++            (na && X509_cmp_time(na, &now) < 0))
++            return 0;
++    }
++
++    /* Check if certificate is in allowed list */
++    if (config->allowOnlyKnownCertificates && X509_STORE_CTX_get_error_depth(ctx) == 0) {
++        bool found = false;
++        LinkedList certList = config->allowedCertificates;
++        if (certList) {
++            LinkedList certEntry = LinkedList_getNext(certList);
++            while (certEntry) {
++                X509* allowedCert = (X509*)LinkedList_getData(certEntry);
++                if (allowedCert && X509_cmp(cert, allowedCert) == 0) {
++                    found = true;
++                    break;
++                }
++                certEntry = LinkedList_getNext(certEntry);
++            }
++        }
++        
++        if (!found) {
++            /* Do not call raiseSecurityEvent here - callback runs inside SSL_connect and must not invoke C++ code */
++            return 0;
++        }
++    }
++    
++    if (!preverify_ok) {
++        /* Do not call raiseSecurityEvent here - callback runs inside SSL_connect and must not invoke C++ code.
++         * createSecurityEvents() is called after handshake failure with verify result. */
++        (void)config;
++        (void)self;
++    }
++    
++    return preverify_ok;
++}
++
++static void
++createSecurityEvents(TLSConfiguration configuration, int ssl_error, long verify_result, TLSSocket self, unsigned long openssl_err)
++{
++    char error_buf[512];
++
++    if (self && self->policyEventCode) {
++        raiseSecurityEvent(configuration, TLS_SEC_EVT_INCIDENT, self->policyEventCode,
++                           "Alarm: peer certificate violates local policy", self);
++        self->policyEventCode = 0;
++    }
++    
++    if (verify_result != X509_V_OK) {
++        switch (verify_result) {
++            case X509_V_ERR_CERT_HAS_EXPIRED:
++                raiseSecurityEvent(configuration, TLS_SEC_EVT_INCIDENT, TLS_EVENT_CODE_ALM_CERT_EXPIRED, 
++                                 "Alarm: expired certificate", self);
++                raiseSecurityEvent(configuration, TLS_SEC_EVT_INCIDENT, TLS_EVENT_CODE_ALM_CERT_VALIDATION_FAILED,
++                                 "Alarm: Certificate verification failed", self);
++                break;
++            case X509_V_ERR_CERT_REVOKED:
++                raiseSecurityEvent(configuration, TLS_SEC_EVT_INCIDENT, TLS_EVENT_CODE_ALM_CERT_REVOKED, 
++                                 "Alarm: revoked certificate", self);
++                raiseSecurityEvent(configuration, TLS_SEC_EVT_INCIDENT, TLS_EVENT_CODE_ALM_CERT_VALIDATION_FAILED,
++                                 "Alarm: Certificate verification failed", self);
++                break;
++            case X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT:
++            case X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY:
++            case X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN:
++            case X509_V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE:
++                raiseSecurityEvent(configuration, TLS_SEC_EVT_INCIDENT, TLS_EVENT_CODE_ALM_CA_CERT_NOT_AVAILABLE, 
++                                 "Alarm: Certificate validation: CA certificate not available", self);
++                break;
++            default:
++                raiseSecurityEvent(configuration, TLS_SEC_EVT_INCIDENT, TLS_EVENT_CODE_ALM_CERT_VALIDATION_FAILED, 
++                                 "Alarm: Certificate verification failed", self);
++                break;
++        }
++    }
++    
++    if (ssl_error != SSL_ERROR_NONE) {
++        /* Build detailed error message with both SSL error type and OpenSSL error details */
++        const char* ssl_error_type = "unknown";
++        switch (ssl_error) {
++            case SSL_ERROR_SSL: ssl_error_type = "SSL protocol error"; break;
++            case SSL_ERROR_WANT_READ: ssl_error_type = "want read"; break;
++            case SSL_ERROR_WANT_WRITE: ssl_error_type = "want write"; break;
++            case SSL_ERROR_SYSCALL: ssl_error_type = "syscall error"; break;
++            case SSL_ERROR_ZERO_RETURN: ssl_error_type = "connection closed"; break;
++        }
++        
++        if (openssl_err != 0) {
++            char openssl_error_str[256];
++            ERR_error_string_n(openssl_err, openssl_error_str, sizeof(openssl_error_str));
++            snprintf(error_buf, sizeof(error_buf), "Alarm: handshake failed (%s): %s", 
++                     ssl_error_type, openssl_error_str);
++        } else {
++            /* For syscall errors with no OpenSSL error, check errno */
++            if (ssl_error == SSL_ERROR_SYSCALL) {
++                #ifdef _WIN32
++                int sock_err = WSAGetLastError();
++                snprintf(error_buf, sizeof(error_buf), "Alarm: handshake failed (%s) - WSA error: %d", 
++                         ssl_error_type, sock_err);
++                #else
++                snprintf(error_buf, sizeof(error_buf), "Alarm: handshake failed (%s) - errno: %d", 
++                         ssl_error_type, errno);
++                #endif
++            } else {
++                snprintf(error_buf, sizeof(error_buf), "Alarm: handshake failed (%s)", ssl_error_type);
++            }
++        }
++        
++        int eventCode = TLS_EVENT_CODE_ALM_HANDSHAKE_FAILED_UNKNOWN_REASON;
++        if (openssl_err && ERR_GET_LIB(openssl_err) == ERR_LIB_SSL) {
++            int reason = ERR_GET_REASON(openssl_err);
++            if (reason == SSL_R_NO_SHARED_CIPHER) {
++                eventCode = configuration->cipherSuiteConfigured
++                    ? TLS_EVENT_CODE_ALM_NO_CIPHER
++                    : TLS_EVENT_CODE_ALM_ALGO_NOT_SUPPORTED;
++            }
++#ifdef SSL_R_NO_CIPHERS_AVAILABLE
++            else if (reason == SSL_R_NO_CIPHERS_AVAILABLE)
++                eventCode = TLS_EVENT_CODE_ALM_NO_CIPHER;
++#endif
++#ifdef SSL_R_PEER_DID_NOT_RETURN_A_CERTIFICATE
++            if (reason == SSL_R_PEER_DID_NOT_RETURN_A_CERTIFICATE)
++                eventCode = TLS_EVENT_CODE_ALM_CERT_UNAVAILABLE;
++#endif
++        }
++        raiseSecurityEvent(configuration, TLS_SEC_EVT_INCIDENT, eventCode,
++                         error_buf, self);
++    }
++}
++
++static TLSConfigVersion
++getTLSVersion(int version)
++{
++    switch (version) {
++        case TLS1_VERSION:
++            return TLS_VERSION_TLS_1_0;
++        case TLS1_1_VERSION:
++            return TLS_VERSION_TLS_1_1;
++        case TLS1_2_VERSION:
++            return TLS_VERSION_TLS_1_2;
++        case TLS1_3_VERSION:
++            return TLS_VERSION_TLS_1_3;
++        default:
++            return TLS_VERSION_NOT_SELECTED;
++    }
++}
++
++static int
++getOpenSSLVersion(TLSConfigVersion version)
++{
++    switch (version) {
++        case TLS_VERSION_TLS_1_0:
++            return TLS1_VERSION;
++        case TLS_VERSION_TLS_1_1:
++            return TLS1_1_VERSION;
++        case TLS_VERSION_TLS_1_2:
++            return TLS1_2_VERSION;
++        case TLS_VERSION_TLS_1_3:
++            return TLS1_3_VERSION;
++        default:
++            return 0;
++    }
++}
++
++static int
++bioSocketWrite(BIO* bio, const char* buf, int len)
++{
++    Socket socket = (Socket)BIO_get_data(bio);
++    if (!socket) return -1;
++    BIO_clear_retry_flags(bio);
++    int ret = Socket_write(socket, (uint8_t*)buf, len);
++    /* Socket_write returns 0 on would-block (e.g. WSAEWOULDBLOCK on Windows).
++     * OpenSSL requires BIO_set_retry_write() so SSL_get_error returns SSL_ERROR_WANT_WRITE. */
++    if (ret == 0) {
++        BIO_set_retry_write(bio);
++        return -1;
++    }
++    if (ret < 0) {
++        printf("[TLS] BIO write: Socket_write=-1 (error/closed) -> SSL will report SYSCALL\n");
++        fflush(stdout);
++    }
++    return ret;
++}
++
++static int
++bioSocketRead(BIO* bio, char* buf, int len)
++{
++    Socket socket = (Socket)BIO_get_data(bio);
++    if (!socket) return -1;
++    BIO_clear_retry_flags(bio);
++    int ret = Socket_read(socket, (uint8_t*)buf, len);
++    /* Socket_read returns 0 on would-block (e.g. WSAEWOULDBLOCK on Windows).
++     * OpenSSL requires BIO_set_retry_read() so SSL_get_error returns SSL_ERROR_WANT_READ;
++     * otherwise OpenSSL treats -1 as fatal and returns SSL_ERROR_SYSCALL. */
++    if (ret == 0) {
++        BIO_set_retry_read(bio);
++        return -1;
++    }
++    if (ret < 0) {
++#if defined(_WIN32)
++        {
++            int wsa = (int)WSAGetLastError();
++            /* 0 = often after recv() returned 0 (peer closed); 10054 = WSAECONNRESET (peer RST) */
++            printf("[TLS] BIO read: Socket_read=-1, WSA error: %d (0=peer closed, 10054=RST)\n", wsa);
++        }
++#else
++        printf("[TLS] BIO read: Socket_read=-1 (peer closed or error)\n");
++#endif
++        fflush(stdout);
++    }
++    return (ret < 0) ? -1 : ret;
++}
++
++static long
++bioSocketCtrl(BIO* bio, int cmd, long num, void* ptr)
++{
++    (void)num;
++    (void)ptr;
++    
++    switch (cmd) {
++        case BIO_CTRL_FLUSH:
++            return 1;
++        default:
++            return 0;
++    }
++}
++
++static BIO_METHOD*
++createBioMethod(void)
++{
++    static BIO_METHOD* method = NULL;
++    if (!method) {
++        method = BIO_meth_new(BIO_TYPE_SOCKET, "socket");
++        if (method) {
++            BIO_meth_set_write(method, bioSocketWrite);
++            BIO_meth_set_read(method, bioSocketRead);
++            BIO_meth_set_ctrl(method, bioSocketCtrl);
++            BIO_meth_set_destroy(method, NULL);
++            BIO_meth_set_create(method, NULL);
++        }
++    }
++    return method;
++}
++
++TLSConfiguration
++TLSConfiguration_create(void)
++{
++    TLSConfiguration self = (TLSConfiguration)GLOBAL_CALLOC(1, sizeof(struct sTLSConfiguration));
++    
++    if (self) {
++        /* Initialize OpenSSL */
++        SSL_library_init();
++        SSL_load_error_strings();
++        OpenSSL_add_all_algorithms();
++        
++        /* Create SSL context - default to server mode, will be changed to client if needed */
++        self->ctx = SSL_CTX_new(TLS_server_method());
++        if (!self->ctx) {
++            GLOBAL_FREEMEM(self);
++            return NULL;
++        }
++        
++        /* Create X509 store for CA certificates */
++        self->store = X509_STORE_new();
++        if (!self->store) {
++            SSL_CTX_free(self->ctx);
++            GLOBAL_FREEMEM(self);
++            return NULL;
++        }
++        
++        /* Set the store in SSL_CTX (OpenSSL 3.x way) */
++        SSL_CTX_set_cert_store(self->ctx, self->store);
++        /* Permit 1024-bit peer certificates to reach our configurable key-length
++         * policy; OpenSSL's default security level rejects them first. */
++        SSL_CTX_set_security_level(self->ctx, 1);
++        
++        /* Set default options */
++        SSL_CTX_set_options(self->ctx, SSL_OP_ALL | SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3);
++        SSL_CTX_set_verify(self->ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
++        
++        self->minVersion = TLS_VERSION_TLS_1_2;
++        self->maxVersion = TLS_VERSION_NOT_SELECTED;
++        
++        self->renegotiationTimeInMs = -1; /* no automatic renegotiation */
++        
++        self->allowedCertificates = LinkedList_create();
++        
++        /* default behavior is to allow all certificates that are signed by the CA */
++        self->chainValidation = true;
++        self->allowOnlyKnownCertificates = false;
++        
++        /* default behaviour is to check for valid-from and expiration times */
++        self->timeValidation = true;
++        self->minKeyLengthInBits = 1024;
++        self->maxCertificateSizeInBytes = 8192;
++        self->setupComplete = false;
++        self->isClientMode = false;
++        
++        self->eventHandler = NULL;
++        self->eventHandlerParameter = NULL;
++        
++        self->useSessionResumption = true;
++        self->sessionResumptionInterval = 21600; /* default value: 6h */
++        
++        self->ciphersuites = (int*)GLOBAL_CALLOC(20, sizeof(int));
++        if (self->ciphersuites) {
++            self->maxCiphersuites = 20;
++            /* Clear ciphersuites list - OpenSSL will use defaults */
++            self->ciphersuites[0] = 0;
++        }
++    }
++    
++    return self;
++}
++
++void
++TLSConfiguration_setClientMode(TLSConfiguration self)
++{
++    if (self && self->ctx &&
++        SSL_CTX_set_ssl_version(self->ctx, TLS_client_method()) == 1) {
++        /* Reuse the context so loaded CA certificates, the client identity,
++         * TLS limits, and cipher settings survive the mode switch. */
++        SSL_CTX_set_verify(self->ctx, SSL_VERIFY_PEER, NULL);
++        self->isClientMode = true;
++    }
++}
++
++void
++TLSConfiguration_enableSessionResumption(TLSConfiguration self, bool enable)
++{
++    if (self) {
++        self->useSessionResumption = enable;
++    }
++}
++
++void
++TLSConfiguration_setSessionResumptionInterval(TLSConfiguration self, int intervalInSeconds)
++{
++    if (self) {
++        self->sessionResumptionInterval = intervalInSeconds;
++    }
++}
++
++void
++TLSConfiguration_setEventHandler(TLSConfiguration self, TLSConfiguration_EventHandler handler, void* parameter)
++{
++    if (self) {
++        self->eventHandler = handler;
++        self->eventHandlerParameter = parameter;
++    }
++}
++
++void
++TLSConfiguration_setMinTlsVersion(TLSConfiguration self, TLSConfigVersion version)
++{
++    if (self && self->ctx) {
++        self->minVersion = version;
++        int min_ver = getOpenSSLVersion(version);
++        if (min_ver > 0) {
++            SSL_CTX_set_min_proto_version(self->ctx, min_ver);
++        }
++    }
++}
++
++void
++TLSConfiguration_setMaxTlsVersion(TLSConfiguration self, TLSConfigVersion version)
++{
++    if (self && self->ctx) {
++        self->maxVersion = version;
++        int max_ver = getOpenSSLVersion(version);
++        if (max_ver > 0) {
++            SSL_CTX_set_max_proto_version(self->ctx, max_ver);
++        }
++    }
++}
++
++void
++TLSConfiguration_setMinimumKeyLength(TLSConfiguration self, int keyLengthInBits)
++{
++    if (self) self->minKeyLengthInBits = keyLengthInBits == 0 ? 2048 : keyLengthInBits;
++}
++
++void
++TLSConfiguration_setMaxCertificateSize(TLSConfiguration self, int maxSizeInBytes)
++{
++    if (self) self->maxCertificateSizeInBytes = maxSizeInBytes == 0 ? 8192 : maxSizeInBytes;
++}
++
++void
++TLSConfiguration_setChainValidation(TLSConfiguration self, bool value)
++{
++    if (self) {
++        self->chainValidation = value;
++    }
++}
++
++void
++TLSConfiguration_setTimeValidation(TLSConfiguration self, bool value)
++{
++    if (self) {
++        self->timeValidation = value;
++    }
++}
++
++void
++TLSConfiguration_setAllowOnlyKnownCertificates(TLSConfiguration self, bool value)
++{
++    if (self) {
++        self->allowOnlyKnownCertificates = value;
++    }
++}
++
++bool
++TLSConfiguration_setOwnCertificate(TLSConfiguration self, uint8_t* certificate, int certLen)
++{
++    if (!self || !self->ctx || !certificate) return false;
++    
++    BIO* bio = BIO_new_mem_buf(certificate, certLen);
++    if (!bio) return false;
++    
++    X509* cert = PEM_read_bio_X509(bio, NULL, NULL, NULL);
++    BIO_free(bio);
++    
++    if (!cert) return false;
++    
++    if (self->ownCertificate) {
++        X509_free(self->ownCertificate);
++    }
++    self->ownCertificate = cert;
++    
++    if (self->ownKey) {
++        SSL_CTX_use_certificate(self->ctx, cert);
++        SSL_CTX_use_PrivateKey(self->ctx, self->ownKey);
++        SSL_CTX_check_private_key(self->ctx);
++    }
++    
++    return true;
++}
++
++bool
++TLSConfiguration_setOwnCertificateFromFile(TLSConfiguration self, const char* filename)
++{
++    if (!self || !self->ctx || !filename) return false;
++    
++    FILE* fp = fopen(filename, "r");
++    if (!fp) return false;
++    
++    X509* cert = PEM_read_X509(fp, NULL, NULL, NULL);
++    fclose(fp);
++    
++    if (!cert) return false;
++    
++    if (self->ownCertificate) {
++        X509_free(self->ownCertificate);
++    }
++    self->ownCertificate = cert;
++    
++    if (self->ownKey) {
++        SSL_CTX_use_certificate(self->ctx, cert);
++        SSL_CTX_use_PrivateKey(self->ctx, self->ownKey);
++        SSL_CTX_check_private_key(self->ctx);
++    }
++    
++    return true;
++}
++
++bool
++TLSConfiguration_setOwnKey(TLSConfiguration self, uint8_t* key, int keyLen, const char* keyPassword)
++{
++    if (!self || !self->ctx || !key) return false;
++    
++    BIO* bio = BIO_new_mem_buf(key, keyLen);
++    if (!bio) return false;
++    
++    EVP_PKEY* pkey = PEM_read_bio_PrivateKey(bio, NULL, NULL, (void*)keyPassword);
++    BIO_free(bio);
++    
++    if (!pkey) return false;
++    
++    if (self->ownKey) {
++        EVP_PKEY_free(self->ownKey);
++    }
++    self->ownKey = pkey;
++    
++    if (self->ownCertificate) {
++        SSL_CTX_use_certificate(self->ctx, self->ownCertificate);
++        SSL_CTX_use_PrivateKey(self->ctx, pkey);
++        SSL_CTX_check_private_key(self->ctx);
++    }
++    
++    return true;
++}
++
++bool
++TLSConfiguration_setOwnKeyFromFile(TLSConfiguration self, const char* filename, const char* keyPassword)
++{
++    if (!self || !self->ctx || !filename) return false;
++    
++    FILE* fp = fopen(filename, "r");
++    if (!fp) return false;
++    
++    EVP_PKEY* pkey = PEM_read_PrivateKey(fp, NULL, NULL, (void*)keyPassword);
++    fclose(fp);
++    
++    if (!pkey) return false;
++    
++    if (self->ownKey) {
++        EVP_PKEY_free(self->ownKey);
++    }
++    self->ownKey = pkey;
++    
++    if (self->ownCertificate) {
++        SSL_CTX_use_certificate(self->ctx, self->ownCertificate);
++        SSL_CTX_use_PrivateKey(self->ctx, pkey);
++        SSL_CTX_check_private_key(self->ctx);
++    }
++    
++    return true;
++}
++
++bool
++TLSConfiguration_addAllowedCertificate(TLSConfiguration self, uint8_t* certificate, int certLen)
++{
++    if (!self || !certificate) return false;
++    
++    BIO* bio = BIO_new_mem_buf(certificate, certLen);
++    if (!bio) return false;
++    
++    X509* cert = PEM_read_bio_X509(bio, NULL, NULL, NULL);
++    BIO_free(bio);
++    
++    if (!cert) return false;
++    
++    LinkedList_add(self->allowedCertificates, cert);
++    return true;
++}
++
++bool
++TLSConfiguration_addAllowedCertificateFromFile(TLSConfiguration self, const char* filename)
++{
++    if (!self || !filename) return false;
++    
++    FILE* fp = fopen(filename, "r");
++    if (!fp) return false;
++    
++    X509* cert = PEM_read_X509(fp, NULL, NULL, NULL);
++    fclose(fp);
++    
++    if (!cert) return false;
++    
++    LinkedList_add(self->allowedCertificates, cert);
++    return true;
++}
++
++bool
++TLSConfiguration_addCACertificate(TLSConfiguration self, uint8_t* certificate, int certLen)
++{
++    if (!self || !self->store || !certificate) return false;
++    
++    BIO* bio = BIO_new_mem_buf(certificate, certLen);
++    if (!bio) return false;
++    
++    X509* cert = PEM_read_bio_X509(bio, NULL, NULL, NULL);
++    BIO_free(bio);
++    
++    if (!cert) return false;
++    
++    int ret = X509_STORE_add_cert(self->store, cert);
++    X509_free(cert);
++    
++    if (ret && self->ctx) {
++        // OpenSSL 3.x: Store is already set in SSL_CTX, no need to set again
++        // Certificates added to store are automatically available
++    }
++    
++    return (ret == 1);
++}
++
++bool
++TLSConfiguration_addCACertificateFromFile(TLSConfiguration self, const char* filename)
++{
++    if (!self || !self->store || !filename) return false;
++    
++    FILE* fp = fopen(filename, "r");
++    if (!fp) return false;
++    
++    X509* cert = PEM_read_X509(fp, NULL, NULL, NULL);
++    fclose(fp);
++    
++    if (!cert) return false;
++    
++    int ret = X509_STORE_add_cert(self->store, cert);
++    X509_free(cert);
++    
++    if (ret && self->ctx) {
++        // OpenSSL 3.x: Store is already set in SSL_CTX
++        // Also use the file-based API for better compatibility
++        SSL_CTX_load_verify_file(self->ctx, filename);
++    }
++    
++    return (ret == 1);
++}
++
++bool
++TLSConfiguration_addCRL(TLSConfiguration self, uint8_t* crl, int crlLen)
++{
++    if (!self || !self->store || !crl) return false;
++    
++    BIO* bio = BIO_new_mem_buf(crl, crlLen);
++    if (!bio) return false;
++    
++    X509_CRL* crl_obj = PEM_read_bio_X509_CRL(bio, NULL, NULL, NULL);
++    BIO_free(bio);
++    
++    if (!crl_obj) return false;
++    
++    int ret = X509_STORE_add_crl(self->store, crl_obj);
++    X509_CRL_free(crl_obj);
++    
++    if (ret && self->ctx) {
++        // OpenSSL 3.x: Store is already set in SSL_CTX, just update flags
++        X509_STORE_set_flags(self->store, X509_V_FLAG_CRL_CHECK);
++        self->crlUpdated = Hal_getTimeInMs();
++    }
++    
++    return (ret == 1);
++}
++
++bool
++TLSConfiguration_addCRLFromFile(TLSConfiguration self, const char* filename)
++{
++    if (!self || !self->store || !filename) return false;
++    
++    FILE* fp = fopen(filename, "r");
++    if (!fp) return false;
++    
++    X509_CRL* crl = PEM_read_X509_CRL(fp, NULL, NULL, NULL);
++    fclose(fp);
++    
++    if (!crl) return false;
++    
++    int ret = X509_STORE_add_crl(self->store, crl);
++    X509_CRL_free(crl);
++    
++    if (ret && self->ctx) {
++        // OpenSSL 3.x: Store is already set in SSL_CTX, just update flags
++        X509_STORE_set_flags(self->store, X509_V_FLAG_CRL_CHECK);
++        self->crlUpdated = Hal_getTimeInMs();
++    }
++    
++    return (ret == 1);
++}
++
++void
++TLSConfiguration_resetCRL(TLSConfiguration self)
++{
++    if (self && self->store) {
++        X509_STORE_set_flags(self->store, 0);
++        self->crlUpdated = Hal_getTimeInMs();
++    }
++}
++
++void
++TLSConfiguration_addCipherSuite(TLSConfiguration self, int ciphersuite)
++{
++    if (!self || !self->ciphersuites) return;
++    self->cipherSuiteConfigured = true;
++    if (self->cipherSuiteCount < self->maxCiphersuites)
++        self->ciphersuites[self->cipherSuiteCount++] = ciphersuite;
++}
++
++void
++TLSConfiguration_clearCipherSuiteList(TLSConfiguration self)
++{
++    if (!self) return;
++    self->cipherSuiteConfigured = true;
++    self->cipherSuiteCount = 0;
++}
++
++static bool
++applyCipherSuiteList(TLSSocket self)
++{
++    TLSConfiguration config = self->tlsConfig;
++    if (!config->cipherSuiteConfigured) return true;
++    if (config->cipherSuiteCount == 0) return false;
++
++    char legacy[2048] = {0};
++    char tls13[512] = {0};
++    for (int i = 0; i < config->cipherSuiteCount; i++) {
++        int id = config->ciphersuites[i];
++        unsigned char code[2] = {(unsigned char)(id >> 8), (unsigned char)id};
++        const SSL_CIPHER* cipher = SSL_CIPHER_find(self->ssl, code);
++        if (!cipher) continue;
++        const char* name = SSL_CIPHER_get_name(cipher);
++        char* list = (id >= 0x1301 && id <= 0x1305) ? tls13 : legacy;
++        size_t capacity = (list == tls13) ? sizeof(tls13) : sizeof(legacy);
++        size_t used = strlen(list);
++        size_t length = strlen(name);
++        if (used + length + 2 >= capacity) return false;
++        if (used) list[used++] = ':';
++        memcpy(list + used, name, length + 1);
++    }
++
++    if (!legacy[0] && !tls13[0]) return false;
++    if (legacy[0] && SSL_set_cipher_list(self->ssl, legacy) != 1)
++        return false;
++    if (SSL_set_ciphersuites(self->ssl, tls13) != 1)
++        return false;
++    return true;
++}
++
++void
++TLSConfiguration_setRenegotiationTimeout(TLSConfiguration self, int timeoutInMs)
++{
++    /* OpenSSL performs the handshake synchronously. The latest upstream
++     * mbedTLS 3 adapter also leaves this optional timeout unsupported. */
++    (void)self;
++    (void)timeoutInMs;
++}
++
++void
++TLSConfiguration_setRenegotiationTime(TLSConfiguration self, int timeInMs)
++{
++    if (self) {
++        self->renegotiationTimeInMs = timeInMs;
++    }
++}
++
++static void
++TLSConfiguration_setupComplete(TLSConfiguration self)
++{
++    if (self) {
++        self->setupComplete = true;
++    }
++}
++
++void
++TLSConfiguration_destroy(TLSConfiguration self)
++{
++    if (self) {
++        if (self->ctx) {
++            SSL_CTX_free(self->ctx);
++        }
++        if (self->ownCertificate) {
++            X509_free(self->ownCertificate);
++        }
++        if (self->ownKey) {
++            EVP_PKEY_free(self->ownKey);
++        }
++        if (self->crl) {
++            X509_CRL_free(self->crl);
++        }
++        if (self->allowedCertificates) {
++            LinkedList certEntry = LinkedList_getNext(self->allowedCertificates);
++            while (certEntry) {
++                X509* cert = (X509*)LinkedList_getData(certEntry);
++                if (cert) {
++                    X509_free(cert);
++                }
++                certEntry = LinkedList_getNext(certEntry);
++            }
++            LinkedList_destroyStatic(self->allowedCertificates);
++        }
++        if (self->ciphersuites) {
++            GLOBAL_FREEMEM(self->ciphersuites);
++        }
++        GLOBAL_FREEMEM(self);
++    }
++}
++
++TLSSocket
++TLSSocket_create(Socket socket, TLSConfiguration configuration, bool storeClientCert)
++{
++    printf("[TLS] >>> TLSSocket_create called\n");
++    fflush(stdout);
++
++    if (!socket || !configuration || !configuration->ctx) {
++        printf("[TLS] XXX invalid parameters\n");
++        fflush(stdout);
++        return NULL;
++    }
++    printf("[TLS] checkpoint 1 params ok\n");
++    fflush(stdout);
++
++    TLSSocket self = (TLSSocket)GLOBAL_CALLOC(1, sizeof(struct sTLSSocket));
++    if (!self) {
++        printf("[TLS] XXX alloc failed\n");
++        fflush(stdout);
++        return NULL;
++    }
++    printf("[TLS] checkpoint 2 alloc ok\n");
++    fflush(stdout);
++
++    self->socket = socket;
++    self->tlsConfig = configuration;
++    self->storePeerCert = storeClientCert;
++    self->peerCert = NULL;
++    self->peerCertLength = 0;
++
++    TLSConfiguration_setupComplete(configuration);
++
++    self->ssl = SSL_new(configuration->ctx);
++    if (!self->ssl) {
++        GLOBAL_FREEMEM(self);
++        return NULL;
++    }
++    if (!applyCipherSuiteList(self)) {
++        raiseSecurityEvent(configuration, TLS_SEC_EVT_INCIDENT,
++                           TLS_EVENT_CODE_ALM_NO_CIPHER,
++                           "No supported TLS cipher suite configured", self);
++        SSL_free(self->ssl);
++        GLOBAL_FREEMEM(self);
++        return NULL;
++    }
++
++    printf("[TLS] checkpoint 3 SSL_new ok\n");
++    fflush(stdout);
++
++    /* Explicitly set client cert and key on SSL so server Certificate Request is answered (like openssl s_client) */
++    if (configuration->isClientMode && configuration->ownCertificate && configuration->ownKey) {
++        if (SSL_use_certificate(self->ssl, configuration->ownCertificate) != 1 ||
++            SSL_use_PrivateKey(self->ssl, configuration->ownKey) != 1) {
++            printf("[TLS] XXX SSL_use_certificate/PrivateKey failed\n");
++            fflush(stdout);
++            SSL_free(self->ssl);
++            GLOBAL_FREEMEM(self);
++            return NULL;
++        }
++        SSL_check_private_key(self->ssl);
++    }
++
++    int verifyMode = SSL_VERIFY_PEER;
++    if (!configuration->isClientMode)
++        verifyMode |= SSL_VERIFY_FAIL_IF_NO_PEER_CERT;
++    SSL_set_verify(self->ssl, verifyMode, verifyCertificateCallback);
++    SSL_set_ex_data(self->ssl, SSL_get_ex_data_X509_STORE_CTX_idx(), self);
++    printf("[TLS] checkpoint 4 verify callback set\n");
++    fflush(stdout);
++
++    BIO_METHOD* bio_method = createBioMethod();
++    BIO* bio = BIO_new(bio_method);
++    if (!bio) {
++        SSL_free(self->ssl);
++        GLOBAL_FREEMEM(self);
++        return NULL;
++    }
++    BIO_set_data(bio, socket);
++    SSL_set_bio(self->ssl, bio, bio);
++    printf("[TLS] checkpoint 5 BIO set\n");
++    fflush(stdout);
++
++    /* Set minimum/maximum TLS version */
++    if (configuration->minVersion != TLS_VERSION_NOT_SELECTED) {
++        int min_ver = getOpenSSLVersion(configuration->minVersion);
++        if (min_ver > 0) {
++            SSL_set_min_proto_version(self->ssl, min_ver);
++        }
++    }
++    if (configuration->maxVersion != TLS_VERSION_NOT_SELECTED) {
++        int max_ver = getOpenSSLVersion(configuration->maxVersion);
++        if (max_ver > 0) {
++            SSL_set_max_proto_version(self->ssl, max_ver);
++        }
++    }
++    
++    self->crlUpdated = configuration->crlUpdated;
++
++    int ret;
++    const int MAX_RETRIES = 200;  /* ~10s with 50ms sleep */
++    int retries = 0;
++
++    printf("[TLS] checkpoint 6 entering handshake loop\n");
++    fflush(stdout);
++
++    while (retries < MAX_RETRIES) {
++        if (configuration->isClientMode) {
++            ret = SSL_connect(self->ssl);
++        } else {
++            ret = SSL_accept(self->ssl);
++        }
++
++        if (ret > 0) {
++            /* Handshake succeeded */
++            break;
++        }
++
++        {
++            int ssl_error = SSL_get_error(self->ssl, ret);
++            if (ssl_error != SSL_ERROR_WANT_READ && ssl_error != SSL_ERROR_WANT_WRITE) {
++                /* Real error - same as mbedtls: handle and return NULL */
++                unsigned long first_openssl_err = ERR_peek_error();
++                long verify_result = SSL_get_verify_result(self->ssl);
++                createSecurityEvents(configuration, ssl_error, verify_result, self, first_openssl_err);
++                SSL_free(self->ssl);
++                if (self->peerCert) {
++                    GLOBAL_FREEMEM(self->peerCert);
++                }
++                GLOBAL_FREEMEM(self);
++                return NULL;
++            }
++        }
++
++        Thread_sleep(50);  /* yield like mbedtls loop, avoid tight spin */
++        retries++;
++    }
++
++    if (ret <= 0) {
++        /* Timeout / max retries */
++        unsigned long first_openssl_err = ERR_peek_error();
++        int ssl_error = SSL_get_error(self->ssl, ret);
++        long verify_result = SSL_get_verify_result(self->ssl);
++        createSecurityEvents(configuration, ssl_error, verify_result, self, first_openssl_err);
++        SSL_free(self->ssl);
++        if (self->peerCert) {
++            GLOBAL_FREEMEM(self->peerCert);
++        }
++        GLOBAL_FREEMEM(self);
++        return NULL;
++    }
++
++    /* In TLS 1.3 the client can finish its local handshake before the server
++     * has verified the client certificate. Check briefly for a post-handshake
++     * alert so a rejected connection is not reported as established. Peek
++     * leaves any application data in OpenSSL's receive buffer. */
++    if (configuration->isClientMode && SSL_version(self->ssl) == TLS1_3_VERSION) {
++        for (int attempt = 0; attempt < 5; attempt++) {
++            unsigned char pendingByte;
++            Thread_sleep(20);
++            int peekResult = SSL_peek(self->ssl, &pendingByte, 1);
++            if (peekResult > 0) break;
++            int peekError = SSL_get_error(self->ssl, peekResult);
++            if (peekError == SSL_ERROR_WANT_READ || peekError == SSL_ERROR_WANT_WRITE)
++                continue;
++            createSecurityEvents(configuration, peekError,
++                                 SSL_get_verify_result(self->ssl), self, ERR_peek_error());
++            SSL_free(self->ssl);
++            GLOBAL_FREEMEM(self);
++            return NULL;
++        }
++    }
++
++    /* Store peer certificate if requested */
++    if (storeClientCert) {
++        X509* peer_cert = SSL_get_peer_certificate(self->ssl);
++        if (peer_cert) {
++            int cert_len = i2d_X509(peer_cert, NULL);
++            if (cert_len > 0) {
++                self->peerCert = (uint8_t*)GLOBAL_MALLOC(cert_len);
++                if (self->peerCert) {
++                    unsigned char* p = self->peerCert;
++                    i2d_X509(peer_cert, &p);
++                    self->peerCertLength = cert_len;
++                }
++            }
++            X509_free(peer_cert);
++        }
++    }
++    
++    self->lastRenegotiationTime = Hal_getTimeInMs();
++    
++    /* Check TLS version */
++    int version = SSL_version(self->ssl);
++    if (getTLSVersion(version) < TLS_VERSION_TLS_1_2) {
++        raiseSecurityEvent(configuration, TLS_SEC_EVT_WARNING, TLS_EVENT_CODE_WRN_INSECURE_TLS_VERSION, 
++                         "Warning: Insecure TLS version", self);
++    }
++    
++    /* Create event that TLS session is established */
++    {
++        char msg[256];
++        const char* cipher = SSL_get_cipher(self->ssl);
++        const char* tls_version_str = TLSConfigVersion_toString(getTLSVersion(version));
++        snprintf(msg, 255, "Info: TLS HANDSHAKE SUCCESS - Protocol: %s, Cipher: %s", 
++                 tls_version_str, cipher ? cipher : "unknown");
++        
++        /* Log to console so user can see TLS is working */
++        printf("[TLS] ✓ HANDSHAKE SUCCESSFUL - %s with cipher %s\n", 
++               tls_version_str, cipher ? cipher : "unknown");
++        fflush(stdout);
++        
++        raiseSecurityEvent(configuration, TLS_SEC_EVT_INFO, TLS_EVENT_CODE_INF_SESSION_ESTABLISHED, msg, self);
++    }
++    
++    return self;
++}
++
++uint8_t*
++TLSSocket_getPeerCertificate(TLSSocket self, int* certSize)
++{
++    if (!self) return NULL;
++    
++    if (certSize) {
++        *certSize = self->peerCertLength;
++    }
++    
++    return self->peerCert;
++}
++
++bool
++TLSSocket_performHandshake(TLSSocket self)
++{
++    if (!self || !self->ssl) return false;
++    
++    int ret;
++    if (self->tlsConfig->isClientMode) {
++        ret = SSL_connect(self->ssl);
++    } else {
++        ret = SSL_accept(self->ssl);
++    }
++    
++    if (ret > 0) {
++        int version = SSL_version(self->ssl);
++        if (getTLSVersion(version) < TLS_VERSION_TLS_1_2) {
++            raiseSecurityEvent(self->tlsConfig, TLS_SEC_EVT_WARNING, TLS_EVENT_CODE_WRN_INSECURE_TLS_VERSION, 
++                             "Warning: Insecure TLS version", self);
++        }
++        
++        raiseSecurityEvent(self->tlsConfig, TLS_SEC_EVT_INFO, TLS_EVENT_CODE_INF_SESSION_RENEGOTIATION, 
++                         "TLS session renegotiation completed", self);
++        return true;
++    } else {
++        raiseSecurityEvent(self->tlsConfig, TLS_SEC_EVT_WARNING, TLS_EVENT_CODE_INF_SESSION_RENEGOTIATION, 
++                         "Alarm: TLS session renegotiation failed", self);
++        return false;
++    }
++}
++
++static void
++checkForCRLUpdate(TLSSocket self)
++{
++    if (!self || !self->tlsConfig) return;
++    
++    if (self->crlUpdated == self->tlsConfig->crlUpdated) {
++        return;
++    }
++    
++    DEBUG_PRINT("TLS", "CRL updated -> refresh CA chain\n");
++    
++    self->crlUpdated = self->tlsConfig->crlUpdated;
++    
++    /* IEC TS 62351-100-3 Conformance test 6.2.6 requires that upon CRL update a TLS renegotiation should occur */
++    self->lastRenegotiationTime = 0;
++}
++
++static bool
++startRenegotiationIfRequired(TLSSocket self)
++{
++    if (!self || !self->tlsConfig) return true;
++    
++    if (self->tlsConfig->renegotiationTimeInMs <= 0) {
++        return true;
++    }
++    
++    if (Hal_getTimeInMs() <= self->lastRenegotiationTime + self->tlsConfig->renegotiationTimeInMs) {
++        return true;
++    }
++    
++    raiseSecurityEvent(self->tlsConfig, TLS_SEC_EVT_INFO, TLS_EVENT_CODE_INF_SESSION_RENEGOTIATION, 
++                     "Info: session renegotiation started", self);
++    
++    if (TLSSocket_performHandshake(self) == false) {
++        DEBUG_PRINT("TLS", " renegotiation failed\n");
++        return false;
++    }
++    
++    DEBUG_PRINT("TLS", " started renegotiation\n");
++    self->lastRenegotiationTime = Hal_getTimeInMs();
++    
++    return true;
++}
++
++int
++TLSSocket_read(TLSSocket self, uint8_t* buf, int size)
++{
++    if (!self || !self->ssl || !buf) return -1;
++    
++    checkForCRLUpdate(self);
++    
++    if (startRenegotiationIfRequired(self) == false) {
++        return -1;
++    }
++    
++    int len = 0;
++    while (len < size) {
++        int ret = SSL_read(self->ssl, (char*)(buf + len), size - len);
++        if (ret > 0) {
++            len += ret;
++            continue;
++        }
++        
++        int ssl_error = SSL_get_error(self->ssl, ret);
++        switch (ssl_error) {
++            case SSL_ERROR_WANT_READ:
++            case SSL_ERROR_WANT_WRITE:
++                return len; /* Partial read, return what we got */
++                
++            case SSL_ERROR_ZERO_RETURN:
++                DEBUG_PRINT("TLS", " connection was closed gracefully\n");
++                return len;
++                
++            case SSL_ERROR_SYSCALL:
++                DEBUG_PRINT("TLS", " connection was reset by peer\n");
++                return -1;
++                
++            default:
++                DEBUG_PRINT("TLS", " SSL_read error: %d\n", ssl_error);
++                {
++                    unsigned long openssl_err = ERR_peek_error();
++                    long verify_result = SSL_get_verify_result(self->ssl);
++                    createSecurityEvents(self->tlsConfig, ssl_error, verify_result, self, openssl_err);
++                }
++                return -1;
++        }
++    }
++    
++    return len;
++}
++
++int
++TLSSocket_write(TLSSocket self, uint8_t* buf, int size)
++{
++    if (!self || !self->ssl || !buf) return -1;
++    
++    checkForCRLUpdate(self);
++    
++    if (startRenegotiationIfRequired(self) == false) {
++        return -1;
++    }
++    
++    int len = 0;
++    while (len < size) {
++        int ret = SSL_write(self->ssl, (char*)(buf + len), size - len);
++        if (ret > 0) {
++            len += ret;
++            continue;
++        }
++        
++        int ssl_error = SSL_get_error(self->ssl, ret);
++        switch (ssl_error) {
++            case SSL_ERROR_WANT_READ:
++            case SSL_ERROR_WANT_WRITE:
++                return len; /* Partial write, return what we sent */
++                
++            case SSL_ERROR_ZERO_RETURN:
++                DEBUG_PRINT("TLS", " connection was closed gracefully\n");
++                return len;
++                
++            case SSL_ERROR_SYSCALL:
++                DEBUG_PRINT("TLS", " connection was reset by peer\n");
++                return -1;
++                
++            default:
++                DEBUG_PRINT("TLS", " SSL_write error: %d\n", ssl_error);
++                {
++                    unsigned long openssl_err = ERR_peek_error();
++                    long verify_result = SSL_get_verify_result(self->ssl);
++                    createSecurityEvents(self->tlsConfig, ssl_error, verify_result, self, openssl_err);
++                }
++                return -1;
++        }
++    }
++    
++    return len;
++}
++
++bool
++TLSSocket_tick(TLSSocket self)
++{
++    if (!self || !self->ssl ||
++        (SSL_get_shutdown(self->ssl) & SSL_RECEIVED_SHUTDOWN) != 0)
++        return false;
++
++    checkForCRLUpdate(self);
++    return startRenegotiationIfRequired(self);
++}
++
++void
++TLSSocket_close(TLSSocket self)
++{
++    if (self) {
++        if (self->ssl) {
++            SSL_shutdown(self->ssl);
++            SSL_free(self->ssl);
++        }
++        
++        if (self->peerCert) {
++            GLOBAL_FREEMEM(self->peerCert);
++        }
++        
++        GLOBAL_FREEMEM(self);
++    }
++}
++
++char*
++TLSConnection_getPeerAddress(TLSConnection self, char* peerAddrBuf)
++{
++    TLSSocket socket = (TLSSocket)self;
++    
++    if (!socket) return NULL;
++    
++    if (peerAddrBuf == NULL) {
++        peerAddrBuf = (char*)GLOBAL_MALLOC(61);
++    }
++    
++    if (peerAddrBuf) {
++        return Socket_getPeerAddressStatic(socket->socket, peerAddrBuf);
++    } else {
++        return NULL;
++    }
++}
++
++uint8_t*
++TLSConnection_getPeerCertificate(TLSConnection self, int* certSize)
++{
++    TLSSocket socket = (TLSSocket)self;
++    
++    return TLSSocket_getPeerCertificate(socket, certSize);
++}
++
++TLSConfigVersion
++TLSConnection_getTLSVersion(TLSConnection self)
++{
++    TLSSocket socket = (TLSSocket)self;
++    
++    if (!socket || !socket->ssl) {
++        return TLS_VERSION_NOT_SELECTED;
++    }
++    
++    int version = SSL_version(socket->ssl);
++    return getTLSVersion(version);
++}
++
++const char*
++TLSConfigVersion_toString(TLSConfigVersion version)
++{
++    switch (version) {
++        case TLS_VERSION_SSL_3_0:
++            return "SSL 3.0";
++        case TLS_VERSION_TLS_1_0:
++            return "TLS 1.0";
++        case TLS_VERSION_TLS_1_1:
++            return "TLS 1.1";
++        case TLS_VERSION_TLS_1_2:
++            return "TLS 1.2";
++        case TLS_VERSION_TLS_1_3:
++            return "TLS 1.3";
++        default:
++            return "unknown TLS version";
++    }
++}
+diff --git a/lib60870-C/src/iec60870/cs101/cs101_information_objects.c b/lib60870-C/src/iec60870/cs101/cs101_information_objects.c
+index 526417b..ea42b9c 100644
+--- a/lib60870-C/src/iec60870/cs101/cs101_information_objects.c
++++ b/lib60870-C/src/iec60870/cs101/cs101_information_objects.c
+@@ -1803,12 +1803,24 @@ MeasuredValueNormalized_getValue(MeasuredValueNormalized self)
+     return NormalizedValue_fromScaled(getScaledValue(self->encodedValue));
+ }
+ 
++int16_t
++MeasuredValueNormalized_getRawValue(MeasuredValueNormalized self)
++{
++    return (int16_t) getScaledValue(self->encodedValue);
++}
++
+ void
+ MeasuredValueNormalized_setValue(MeasuredValueNormalized self, float value)
+ {
+     setScaledValue(self->encodedValue, NormalizedValue_toScaled(value));
+ }
+ 
++void
++MeasuredValueNormalized_setRawValue(MeasuredValueNormalized self, int16_t value)
++{
++    setScaledValue(self->encodedValue, value);
++}
++
+ QualityDescriptor
+ MeasuredValueNormalized_getQuality(MeasuredValueNormalized self)
+ {
+@@ -1974,12 +1986,24 @@ MeasuredValueNormalizedWithoutQuality_getValue(MeasuredValueNormalizedWithoutQua
+     return NormalizedValue_fromScaled(getScaledValue(self->encodedValue));
+ }
+ 
++int16_t
++MeasuredValueNormalizedWithoutQuality_getRawValue(MeasuredValueNormalizedWithoutQuality self)
++{
++    return (int16_t) getScaledValue(self->encodedValue);
++}
++
+ void
+ MeasuredValueNormalizedWithoutQuality_setValue(MeasuredValueNormalizedWithoutQuality self, float value)
+ {
+     setScaledValue(self->encodedValue, NormalizedValue_toScaled(value));
+ }
+ 
++void
++MeasuredValueNormalizedWithoutQuality_setRawValue(MeasuredValueNormalizedWithoutQuality self, int16_t value)
++{
++    setScaledValue(self->encodedValue, value);
++}
++
+ MeasuredValueNormalizedWithoutQuality
+ MeasuredValueNormalizedWithoutQuality_getFromBuffer(MeasuredValueNormalizedWithoutQuality self,
+                                                     CS101_AppLayerParameters parameters, uint8_t* msg, int msgSize,
+diff --git a/lib60870-C/src/inc/api/cs101_information_objects.h b/lib60870-C/src/inc/api/cs101_information_objects.h
+index 6f7bc90..53c8cd9 100644
+--- a/lib60870-C/src/inc/api/cs101_information_objects.h
++++ b/lib60870-C/src/inc/api/cs101_information_objects.h
+@@ -563,9 +563,17 @@ MeasuredValueNormalizedWithoutQuality_create(MeasuredValueNormalizedWithoutQuali
+ float
+ MeasuredValueNormalizedWithoutQuality_getValue(MeasuredValueNormalizedWithoutQuality self);
+ 
++/** Get the signed 16-bit NVA exactly as encoded on the wire. */
++int16_t
++MeasuredValueNormalizedWithoutQuality_getRawValue(MeasuredValueNormalizedWithoutQuality self);
++
+ void
+ MeasuredValueNormalizedWithoutQuality_setValue(MeasuredValueNormalizedWithoutQuality self, float value);
+ 
++/** Set the signed 16-bit NVA without floating-point normalization. */
++void
++MeasuredValueNormalizedWithoutQuality_setRawValue(MeasuredValueNormalizedWithoutQuality self, int16_t value);
++
+ /**********************************************
+  * MeasuredValueNormalized
+  **********************************************/
+@@ -581,9 +589,17 @@ MeasuredValueNormalized_create(MeasuredValueNormalized self, int ioa, float valu
+ float
+ MeasuredValueNormalized_getValue(MeasuredValueNormalized self);
+ 
++/** Get the signed 16-bit NVA exactly as encoded on the wire. */
++int16_t
++MeasuredValueNormalized_getRawValue(MeasuredValueNormalized self);
++
+ void
+ MeasuredValueNormalized_setValue(MeasuredValueNormalized self, float value);
+ 
++/** Set the signed 16-bit NVA without floating-point normalization. */
++void
++MeasuredValueNormalized_setRawValue(MeasuredValueNormalized self, int16_t value);
++
+ QualityDescriptor
+ MeasuredValueNormalized_getQuality(MeasuredValueNormalized self);
+ 
