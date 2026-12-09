@@ -23,12 +23,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#define SPA_POLL_INTERVAL_MS 1000
-#define SPA_RESPONSE_TIMEOUT_MS 500
-#define SPA_INTER_FRAME_DELAY_US 10000
-#define SPA_MAX_CONSECUTIVE_FAILURES 20
-#define SPA_CONTROL_PULSE_MS 5000
-
 typedef struct SpaBridge {
     ServerCtx* ctx;
     int fd;
@@ -87,7 +81,8 @@ static speed_t spa_baud_to_constant(int baudrate)
     }
 }
 
-static int spa_open_serial(const char* path, int baudrate, int data_bits, int stop_bits, char parity)
+static int spa_open_serial(const char* path, int baudrate, int data_bits, int stop_bits,
+                           char parity)
 {
     int fd = open(path, O_RDWR | O_NOCTTY | O_NONBLOCK);
     if (fd < 0) {
@@ -178,14 +173,14 @@ static bool spa_wait_fd(int fd, int timeout_ms)
     return (ret > 0);
 }
 
-static bool spa_write_all(int fd, const uint8_t* buf, size_t len)
+static bool spa_write_all(int fd, const uint8_t* buf, size_t len, int timeout_ms)
 {
     size_t offset = 0;
     while (offset < len) {
         ssize_t w = write(fd, buf + offset, len - offset);
         if (w < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                if (!spa_wait_fd(fd, SPA_RESPONSE_TIMEOUT_MS))
+                if (!spa_wait_fd(fd, timeout_ms))
                     return false;
                 continue;
             }
@@ -380,7 +375,7 @@ static bool spa_schedule_pending_write(SpaBridge* bridge,
         return false;
 
     bool scheduled = false;
-    uint64_t pulse_deadline_ms = spa_now_ms() + SPA_CONTROL_PULSE_MS;
+    uint64_t pulse_deadline_ms = spa_now_ms() + bridge->ctx->spa_cfg.pulse_ms;
 
     pthread_mutex_lock(&bridge->pending_mutex);
     for (size_t i = 0; i < ctx->map_binding_count; ++i) {
@@ -457,14 +452,16 @@ static bool spa_transact(SpaBridge* bridge, const char* tx, char* rx, size_t rx_
         return false;
 
     tcflush(bridge->fd, TCIOFLUSH);
-    if (!spa_write_all(bridge->fd, (const uint8_t*)tx, strlen(tx))) {
+    if (bridge->ctx->spa_cfg.log_frames >= 2) fprintf(stderr, "SPA TX: %s\n", tx);
+    if (!spa_write_all(bridge->fd, (const uint8_t*)tx, strlen(tx), bridge->ctx->spa_cfg.timeout_ms)) {
         return false;
     }
     usleep(spa_tx_time_us(bridge->ctx, strlen(tx)));
-    usleep(SPA_INTER_FRAME_DELAY_US);
+    usleep(bridge->ctx->spa_cfg.interframe_us);
 
-    if (!spa_read_line(bridge->fd, rx, rx_sz, SPA_RESPONSE_TIMEOUT_MS))
+    if (!spa_read_line(bridge->fd, rx, rx_sz, bridge->ctx->spa_cfg.timeout_ms))
         return false;
+    if (bridge->ctx->spa_cfg.log_frames) fprintf(stderr, "SPA RX: %s\n", rx);
     return true;
 }
 
@@ -720,7 +717,7 @@ static void spa_process_pending_writes(SpaBridge* bridge)
             pthread_mutex_lock(&bridge->pending_mutex);
             binding->pending_write_failures = 0;
             pthread_mutex_unlock(&bridge->pending_mutex);
-            usleep(SPA_INTER_FRAME_DELAY_US);
+            usleep(bridge->ctx->spa_cfg.interframe_us);
         }
     }
 }
@@ -744,11 +741,11 @@ static void spa_poll_one_binding(SpaBridge* bridge, MapBinding* binding)
     if (!spa_transact(bridge, tx, rx, sizeof(rx))) {
         binding->consecutive_failures++;
         if (binding->consecutive_failures == 1 ||
-            binding->consecutive_failures == SPA_MAX_CONSECUTIVE_FAILURES) {
+            binding->consecutive_failures == bridge->ctx->spa_cfg.max_failures) {
             fprintf(stderr, "SPA: read failure for %s (count=%u)\n",
                     row->iec_path, binding->consecutive_failures);
         }
-        if (binding->consecutive_failures >= SPA_MAX_CONSECUTIVE_FAILURES) {
+        if (binding->consecutive_failures >= bridge->ctx->spa_cfg.max_failures) {
             binding->disabled = true;
             fprintf(stderr, "SPA: disabling mapping %s after repeated failures\n", row->iec_path);
         }
@@ -815,7 +812,7 @@ static void* spa_thread_main(void* arg)
                 continue;
 
             spa_poll_one_binding(bridge, binding);
-            usleep(SPA_INTER_FRAME_DELAY_US);
+            usleep(bridge->ctx->spa_cfg.interframe_us);
         }
 
         usleep(default_sleep_us);
@@ -859,7 +856,7 @@ int spa_bridge_init(ServerCtx* ctx)
     }
 
     bridge->ctx = ctx;
-    bridge->poll_interval_ms = SPA_POLL_INTERVAL_MS;
+    bridge->poll_interval_ms = ctx->spa_cfg.poll_ms;
     bridge->fd = spa_open_serial(ctx->spa_cfg.serial_path,
                                  ctx->spa_cfg.baudrate,
                                  ctx->spa_cfg.data_bits,

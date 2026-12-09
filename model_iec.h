@@ -56,10 +56,15 @@ typedef struct ServerCtx {
     size_t map_binding_count;
     struct {
         char serial_path[128];
+        char tcp_host[256];
+        int tcp_port;
+        bool tcp_enabled;
         int baudrate;
         int data_bits;
         int stop_bits;
         char parity;
+        unsigned poll_ms, timeout_ms, reconnect_ms, interframe_us, pulse_ms, max_failures;
+        unsigned log_frames;
         bool enabled;
     } modbus_cfg;
     struct ModbusBridge* modbus_bridge;
@@ -71,9 +76,16 @@ typedef struct ServerCtx {
         int data_bits;
         int stop_bits;
         char parity;
+        unsigned poll_ms, timeout_ms, interframe_us, pulse_ms, max_failures;
+        unsigned log_frames;
         bool enabled;
     } spa_cfg;
     struct SpaBridge* spa_bridge;
+
+    char mms_bind[64];
+    int mms_max_clients;
+    int mms_brcb_buffer_bytes;
+    int mms_urcb_buffer_bytes;
 
     /** Ethernet interface name for L2 GOOSE TX (e.g. "eth0"). Empty = do not configure GOOSE wire I/O. */
     char goose_iface[64];

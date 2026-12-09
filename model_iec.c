@@ -778,7 +778,7 @@ static void goose_callback(const GooseControlInfo* info, void* ctx)
     if (maxTime < minTime)
         maxTime = minTime;
 
-    char step[128];
+    char step[256];
     snprintf(step, sizeof(step), "GOOSE creating GoCB '%s' on %s/%s", info->name, ldName, lnName);
     build_trace(step);
 
@@ -1293,7 +1293,15 @@ int resolve_mapping_bindings(ServerCtx* ctx)
 
 
 int start_server(ServerCtx* ctx, int tcp_port, const Iec60870Options* iec60870_options) {
-    ctx->server = IedServer_create(ctx->model);
+    IedServerConfig server_config = IedServerConfig_create();
+    if (!server_config) return -1;
+    IedServerConfig_setMaxMmsConnections(server_config, ctx->mms_max_clients);
+    IedServerConfig_setReportBufferSize(server_config, ctx->mms_brcb_buffer_bytes);
+    IedServerConfig_setReportBufferSizeForURCBs(server_config, ctx->mms_urcb_buffer_bytes);
+    ctx->server = IedServer_createWithConfig(ctx->model, NULL, server_config);
+    IedServerConfig_destroy(server_config);
+    if (!ctx->server) return -1;
+    if (ctx->mms_bind[0]) IedServer_setLocalIpAddress(ctx->server, ctx->mms_bind);
     IedServer_setServerIdentity(ctx->server, "Dyn-CSV+ICD", "Protocol Gateway", "v0.3");
 
     modbus_install_control_handlers(ctx);
