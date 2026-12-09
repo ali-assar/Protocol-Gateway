@@ -1,5 +1,8 @@
+.DEFAULT_GOAL := all
+.DELETE_ON_ERROR:
+
 CC      ?= gcc
-CFLAGS  := -O2 -Wall -std=c11
+CFLAGS  ?= -O2 -Wall -std=c11
 EXTRA_CFLAGS ?=
 EXTRA_LDFLAGS ?=
 
@@ -61,7 +64,7 @@ OBJ_NOXML := $(patsubst %.c,$(OUT_DIR)/%.o,$(SRC_NOXML))
 .PHONY: all native libiec61850-host help clean objs objs-noxml
 
 $(LIB60870_HOST_ARCHIVE): $(LIB60870_SOURCES) $(LIB60870_ROOT)/CMakeLists.txt
-	cmake -S "$(LIB60870_ROOT)" -B "$(PROJECT_DIR)/build/lib60870-host" \
+	cmake --fresh -S "$(LIB60870_ROOT)" -B "$(PROJECT_DIR)/build/lib60870-host" \
 		-DBUILD_EXAMPLES=OFF -DBUILD_TESTS=OFF -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=TRUE -DCMAKE_BUILD_TYPE=Release
 	cmake --build "$(PROJECT_DIR)/build/lib60870-host" --target lib60870 --parallel
 
@@ -92,7 +95,7 @@ IECSDK_INSTALL_HOST ?= $(HOME)/libiec61850-sdk
 
 libiec61850-host:
 	@test -d "$(LIBIEC61850_ROOT)" || { echo "Missing $(LIBIEC61850_ROOT)"; exit 1; }
-	cmake -S "$(LIBIEC61850_ROOT)" -B "$(LIBIEC61850_BUILD_HOST)" \
+	cmake --fresh -S "$(LIBIEC61850_ROOT)" -B "$(LIBIEC61850_BUILD_HOST)" \
 		-DCMAKE_INSTALL_PREFIX="$(IECSDK_INSTALL_HOST)" \
 		-DCMAKE_BUILD_TYPE=Release \
 		-DBUILD_EXAMPLES=OFF
@@ -101,7 +104,9 @@ libiec61850-host:
 	@echo ""
 	@echo "Installed libiec61850 to $(IECSDK_INSTALL_HOST). Run: make"
 
-$(BIN): $(SRC) $(LIB60870_HOST_ARCHIVE)
+HEADERS := $(wildcard *.h)
+
+$(BIN): $(SRC) $(HEADERS) $(LIB60870_HOST_ARCHIVE)
 	$(CC_NATIVE) $(CFLAGS) $(EXTRA_CFLAGS) $(INCLUDES) $(SRC) -o $@ $(LIBS) $(EXTRA_LDFLAGS)
 
 
@@ -112,7 +117,7 @@ objs: $(OBJ)
 
 objs-noxml: $(OBJ_NOXML)
 
-$(OUT_DIR)/%.o: %.c | $(OUT_DIR)
+$(OUT_DIR)/%.o: %.c $(HEADERS) | $(OUT_DIR)
 	$(CC_NATIVE) $(CFLAGS) $(EXTRA_CFLAGS) $(INCLUDES) -c $< -o $@
 
 $(OUT_DIR):
