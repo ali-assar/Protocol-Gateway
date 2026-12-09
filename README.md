@@ -40,6 +40,7 @@ Remove `--validate` and add `--mms-bind 127.0.0.1 --iec104-bind 127.0.0.1` for a
 - [Configure and run the gateway](docs/USER_GUIDE.md), including point maps and transports.
 - [IEC 101/104 interoperability](docs/IEC60870.md), including supported types and command feedback.
 - [IEC 61850 site concentrator](docs/CONCENTRATOR.md) for MMS collection and IEC 101/104 forwarding.
+- [Mapped protocol controls](docs/CONTROLS.md) for IEC 101/104 and MMS command routing.
 - [Architecture](docs/ARCHITECTURE.md) and [validation](docs/VALIDATION.md).
 - [Release checklist](docs/RELEASING.md).
 
