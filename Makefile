@@ -16,7 +16,7 @@ SRC := src/app/main.c \
        src/bridges/spa/spa_bridge.c src/bridges/spa/spa_protocol.c 
 OBJ := $(SRC:src/%.c=$(OUT_DIR)/%.o)
 PROJECT_INCLUDES := -Isrc
-CHECKS := tests/test_point_map_profiles.py tests/test_iec104_profile.py \
+CHECKS := tests/test_cli_options.py tests/test_point_map_profiles.py tests/test_iec104_profile.py \
           tests/verify_iec60870_type_ids.py tests/test_modbus_tcp.py \
           tests/test_modbus_tcp_command.py
 
