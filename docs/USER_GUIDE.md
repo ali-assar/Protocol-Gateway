@@ -15,7 +15,7 @@ Select the target model with `--ied NAME` and `--ap NAME`. Use `--validate` to c
 | Modbus TCP | `--fieldbus modbus --modbus-tcp HOST --modbus-port 502` | TCP port 502 |
 | SPA serial | `--fieldbus spa --serial /dev/ttyUSB0` | 9600 baud, 7E1 |
 
-Choose one fieldbus per process. If IEC 101 runs alongside an active RTU or SPA bridge, give it a separate serial device. For SPA, obtain the slave, channel, category and data number from the relay's documentation. For Modbus, positive CSV addresses are one-based.
+For RS-485, use an adapter with automatic direction control or a serial port configured for direction control by the operating system. Choose one fieldbus per process. If IEC 101 runs alongside an active RTU or SPA bridge, give it a separate serial device. For SPA, obtain the slave, channel, category and data number from the relay's documentation. For Modbus, positive CSV addresses are one-based.
 
 ## Map points
 

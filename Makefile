@@ -13,7 +13,7 @@ BIN := iec61850_csv_server
 SRC := src/app/main.c \
        src/config/mapping.c src/model/icd_parser.c src/model/model_iec.c \
        src/bridges/iec60870/iec60870_bridge.c src/bridges/modbus/modbus_bridge.c \
-       src/bridges/spa/spa_bridge.c src/bridges/spa/spa_protocol.c 
+       src/bridges/spa/spa_bridge.c src/bridges/spa/spa_protocol.c
 OBJ := $(SRC:src/%.c=$(OUT_DIR)/%.o)
 PROJECT_INCLUDES := -Isrc
 CHECKS := tests/test_cli_options.py tests/test_point_map_profiles.py tests/test_iec104_profile.py \
@@ -35,9 +35,6 @@ IEC60870_HOST := $(BUILD)/lib60870-host/src/liblib60870.a
 IEC60870_FLAGS := -DBUILD_EXAMPLES=OFF -DBUILD_TESTS=OFF \
                  -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=TRUE -DCMAKE_BUILD_TYPE=Release
 
-TARGET_CPPFLAGS = $(if $(TARGET_INC),-I"$(TARGET_INC)" -I"$(TARGET_INC)/libxml2")
-TARGET_LDFLAGS = $(if $(TARGET_LIB),-L"$(TARGET_LIB)")
-
 iec61850_includes = -I"$(1)/include" -I"$(1)/include/libiec61850"
 IEC60870_INCLUDES := -I"$(IEC60870_SOURCE)/config" -I"$(IEC60870_SOURCE)/src/inc/api" \
                      -I"$(IEC60870_SOURCE)/src/hal/inc" -I"$(IEC60870_SOURCE)/src/common/inc"
@@ -51,7 +48,6 @@ IEC61850_HOST_LIBS ?= "$(HOST_SDK)" "$(IECSDK_INSTALL_HOST)/lib/libhal.a"
 else
 IEC61850_HOST_LIBS ?= -L"$(IECSDK)/lib" -liec61850
 endif
-
 .PHONY: all native libiec61850-host help clean objs objs-noxml check FORCE
 
 all: native
@@ -88,7 +84,6 @@ $(IEC60870_HOST): $(IEC60870_STAMP) Makefile
 		-DCMAKE_C_COMPILER="$(CC_NATIVE)" $(IEC60870_FLAGS)
 	+cmake --build "$(BUILD)/lib60870-host" --target lib60870
 
-
 $(IECSDK_INSTALL_HOST)/lib/libiec61850.a: $(IEC61850_REVISION) $(wildcard $(IEC61850_SOURCE)/CMakeLists.txt) Makefile
 	@test -f "$(IEC61850_SOURCE)/CMakeLists.txt" || { echo 'Run git submodule update --init --recursive'; exit 1; }
 	cmake --fresh -S "$(IEC61850_SOURCE)" -B "$(IEC61850_BUILD)" \
@@ -101,18 +96,12 @@ $(BIN): $(OBJ) $(HOST_SDK) $(IEC60870_HOST) Makefile
 	$(CC_NATIVE) $(CFLAGS) $(EXTRA_CFLAGS) $(OBJ) -o "$@" \
 		$(IEC61850_HOST_LIBS) "$(IEC60870_HOST)" $(COMMON_LIBS) $(EXTRA_LDFLAGS)
 
-
-
-
-
-
 objs: $(OBJ)
 objs-noxml: $(filter-out $(OUT_DIR)/model/icd_parser.o,$(OBJ))
 
 $(OUT_DIR)/%.o: src/%.c Makefile $(HOST_SDK) $(IEC60870_STAMP)
 	@mkdir -p "$(@D)"
 	$(CC_NATIVE) $(CFLAGS) $(EXTRA_CFLAGS) $(NATIVE_INCLUDES) -pthread -MMD -MP -c "$<" -o "$@"
-
 
 -include $(OBJ:.o=.d)
 
@@ -124,5 +113,6 @@ help:
 	@echo 'make check             Build and run the local gateway integration checks'
 	@echo 'make native            Build the Linux host gateway and pinned dependencies'
 	@echo 'make libiec61850-host  Build the host SDK in build/iec61850-sdk'
+
 	@echo 'make clean             Remove the default build directory and binaries'
 	@echo 'See docs/BUILD_AND_RUN.md for build and deployment settings.'

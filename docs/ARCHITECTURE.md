@@ -6,7 +6,6 @@
 | [`src/config`](../src/config) | Engineering mappings |
 | [`src/model`](../src/model) | SCL parser and runtime IEC 61850 model |
 | [`src/bridges`](../src/bridges) | Modbus, SPA, and IEC 101/104 adapters |
-| [`src/platform`](../src/platform) | Board-specific serial direction control |
 
 ```mermaid
 sequenceDiagram

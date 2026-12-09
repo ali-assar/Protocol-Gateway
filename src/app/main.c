@@ -335,12 +335,16 @@ int main(int argc, char** argv)
                 {"--modbus-interframe-us", &modbus_interframe_us},
                 {"--modbus-pulse-ms", &modbus_pulse_ms},
                 {"--modbus-max-failures", &modbus_max_failures},
+
+
                 {"--modbus-log-frames", &modbus_log_frames},
                 {"--spa-baud", &spa_baud}, {"--spa-data-bits", &spa_data_bits},
                 {"--spa-stop-bits", &spa_stop_bits},
                 {"--spa-poll-ms", &spa_poll_ms}, {"--spa-timeout-ms", &spa_timeout_ms},
                 {"--spa-interframe-us", &spa_interframe_us},
                 {"--spa-pulse-ms", &spa_pulse_ms}, {"--spa-max-failures", &spa_max_failures},
+
+
                 {"--spa-log-frames", &spa_log_frames}
             };
             bool found = false;
@@ -648,7 +652,6 @@ int main(int argc, char** argv)
         fprintf(stderr, "Validation OK: CID and configured maps resolved\n");
         return 0;
     }
-
 
     // dump_model(ctx.model); // uncomment for debugging if you need to inspect the model tree
 
