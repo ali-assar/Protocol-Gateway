@@ -5,7 +5,7 @@ The default build links the gateway to both IEC libraries. **GPL-3.0-only is the
 | Dependency | Pin | Licensing evidence |
 | --- | --- | --- |
 | libIEC61850 | `6e265c54af66ea686453b6d31c4dcce1cf7ad2bd` | [Upstream GPL and commercial terms](https://github.com/mz-automation/libiec61850/blob/6e265c54af66ea686453b6d31c4dcce1cf7ad2bd/README.md#commercial-licenses-and-support), [example source notice](https://github.com/mz-automation/libiec61850/blob/6e265c54af66ea686453b6d31c4dcce1cf7ad2bd/src/iec61850/server/model/model.c) |
-| lib60870-C | `7a388e3e133999e1ca77ba7521d55d074b7cd2bc` (v2.4.1) | [Upstream dual licensing terms](https://github.com/mz-automation/lib60870/blob/7a388e3e133999e1ca77ba7521d55d074b7cd2bc/README.md#license), [example source notice](https://github.com/mz-automation/lib60870/blob/7a388e3e133999e1ca77ba7521d55d074b7cd2bc/lib60870-C/src/iec60870/cs104/cs104_slave.c) |
+| lib60870-C | `7a388e3e133999e1ca77ba7521d55d074b7cd2bc` (v2.4.1) | [Upstream dual licensing terms](https://github.com/mz-automation/lib60870/blob/7a388e3e133999e1ca77ba7521d55d074b7cd2bc/README.md#licensing), [example source notice](https://github.com/mz-automation/lib60870/blob/7a388e3e133999e1ca77ba7521d55d074b7cd2bc/lib60870-C/src/iec60870/cs104/cs104_slave.c) |
 
 GPL software can be sold and used commercially. A permissive or proprietary license by itself does not satisfy the GPL terms for distribution of the combined binary. For a proprietary distribution, obtain commercial terms covering **both** libraries from MZ Automation and confirm rights to the gateway and the local IEC 60870 patch. Preserve each dependency's own license and copyright notices.
 
