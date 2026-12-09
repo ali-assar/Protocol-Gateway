@@ -80,10 +80,11 @@ static bool is_iec_number(const char* option)
            !strcmp(option, "--iec-command-timeout-ms") || !strcmp(option, "--iec-scan-ms");
 }
 
-static void print_usage(const char* prog)
+static void print_usage(FILE* stream, const char* prog)
 {
-    fprintf(stderr,
+    fprintf(stream,
             "Usage: %s <model.cid> [tcp_port] [options]\n"
+            "  -h, --help           Show this help\n"
             "  --ied NAME           Logical IED name filter\n"
             "  --ap ACCESSPOINT     Access point name\n"
             "  --fieldbus modbus|spa   Field serial protocol (default: modbus). Only one active.\n"
@@ -133,8 +134,12 @@ static void print_usage(const char* prog)
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
+        print_usage(stdout, argv[0]);
+        return 0;
+    }
     if (argc < 2) {
-        print_usage(argv[0]);
+        print_usage(stderr, argv[0]);
         return 1;
     }
 
@@ -398,7 +403,7 @@ int main(int argc, char** argv)
         }
         else {
             fprintf(stderr, "Unknown argument: %s\n", argv[argi]);
-            print_usage(argv[0]);
+            print_usage(stderr, argv[0]);
             return 1;
         }
     }
