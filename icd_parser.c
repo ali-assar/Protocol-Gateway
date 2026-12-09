@@ -1167,7 +1167,7 @@ bool icd_load(const char* path) {
     xmlInitParser();
     fprintf(stderr, "dyn-io: reading XML\n");
     fflush(stderr);
-    xmlDoc* doc = xmlReadFile(path, NULL, 0);
+    xmlDoc* doc = xmlReadFile(path, NULL, XML_PARSE_NONET);
     if (!doc)
         return false;
     fprintf(stderr, "dyn-io: parsing SCL structures\n");
