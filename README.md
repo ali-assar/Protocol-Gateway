@@ -1,51 +1,45 @@
 # Dynamic industrial protocol gateway
 
-A C gateway that builds an IEC 61850 model from SCL engineering files and connects it to Modbus, SPA, IEC 60870-5-101 and IEC 60870-5-104 services. Intended for Linux hosts.
+Build an IEC 61850 model from an SCL file and connect it to Modbus RTU, Modbus TCP, or SPA. The gateway serves the shared model over MMS, can publish GOOSE, and can expose mapped points to IEC 60870-5-101 and IEC 60870-5-104 clients.
 
 ```mermaid
 flowchart LR
-    SCL[SCL / ICD / CID] --> Parser[Dynamic model loader]
-    CSV[Point mappings] --> Model[Shared IEC 61850 model]
-    Parser --> Model
-    Modbus[Modbus backend] <--> Model
-    SPA[SPA serial backend] <--> Model
-    Model <--> MMS[MMS clients]
-    Model --> GOOSE[GOOSE subscribers]
-    Model <--> IEC[IEC 101 / 104 clients]
+    SCL["SCL model"] --> Gateway["Gateway and live IEC 61850 model"]
+    CSV["Point map"] --> Gateway
+    Source["Selected fieldbus"] <--> Gateway
+    Gateway <--> MMS["MMS clients"]
+    Gateway --> GOOSE["GOOSE subscribers"]
+    Gateway <--> IEC["IEC 101 / 104 clients"]
 ```
 
-Modbus RTU and SPA require exclusive access to their serial interface. Protocol support does not imply conformance certification or suitability for protection functions.
+## Quick start
 
-## Build
-
-Initialize dependencies after cloning:
+On Debian or Ubuntu, install the build prerequisites and run the test suite:
 
 ```sh
+sudo apt install build-essential cmake git pkg-config libxml2-dev libjansson-dev zlib1g-dev python3
 git submodule update --init --recursive
-make libiec61850-host
-make native
+make -j4 check
 ```
 
-Install a C compiler, CMake, and development packages for libxml2, Jansson and zlib first. See [build instructions](docs/BUILD_AND_RUN.md) for SDK paths and cross compilation. Run `make help` for available targets.
+Validate the synthetic example without opening sockets or serial devices:
+
+```sh
+./iec61850_csv_server tests/fixtures/demo.icd 15000 \
+  --ied DemoIED --ap AP1 --point-map docs/examples/demo-points.csv \
+  --iec104-port 2404 --validate
+```
+
+Remove `--validate` and add `--mms-bind 127.0.0.1 --iec104-bind 127.0.0.1` for a local read-only demo. The example uses simulated model values and needs no relay.
 
 ## Documentation
 
-- [User guide and mapping formats](docs/USER_GUIDE.md)
-- [Architecture](docs/ARCHITECTURE.md)
-- [Command line reference](docs/RUN_REFERENCE.md)
-- [IEC 101/104 integration](docs/IEC60870.md)
-- [GOOSE](docs/GOOSE.md) and [SPA](docs/SPA_BRIDGE.md)
-- [Validation plan](docs/report_test_plan.md)
-- [Release checklist](docs/RELEASING.md)
-
-## Project status
-
-Hardware commissioning and interoperability testing are required before deployment. Tests that use local engineering files are environment-dependent. Site CID files, mapping tables, credentials and generated executables are excluded from version control.
-
-The IEC 61850 dependency is pinned as a Git submodule. IEC 60870 remains a locally modified source snapshot; see the release checklist before changing its provenance or publishing a release.
+- [Build and deploy](docs/BUILD_AND_RUN.md) on Linux.
+- [Configure and run the gateway](docs/USER_GUIDE.md), including point maps and transports.
+- [IEC 101/104 interoperability](docs/IEC60870.md), including supported types and command feedback.
+- [Architecture](docs/ARCHITECTURE.md) and [validation](docs/VALIDATION.md).
+- [Release checklist](docs/RELEASING.md).
 
 ## Credits and licensing
 
-Author: Kiarash Mebadi. Company: Azarakhsh Maham Shargh.
-
-Dependency licenses remain with their respective projects. A root project license has not yet been selected; redistribution terms must be settled by the copyright owner before a public release.
+The gateway was authored by Kiarash Mebadi at Azarakhsh Maham Shargh. Each pinned dependency includes its own license. The gateway's root license is pending confirmation by the copyright owner.
