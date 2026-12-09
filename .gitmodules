@@ -2,3 +2,6 @@
 	path = third_party/libiec61850
 	url = https://github.com/mz-automation/libiec61850.git
 	ignore = untracked
+[submodule "third_party/lib60870"]
+	path = third_party/lib60870
+	url = https://github.com/mz-automation/lib60870.git
