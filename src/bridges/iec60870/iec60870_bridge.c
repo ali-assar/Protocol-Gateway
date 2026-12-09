@@ -1,8 +1,8 @@
 #define _GNU_SOURCE
 #include "iec60870_bridge.h"
-#include "model_iec.h"
-#include "modbus_bridge.h"
-#include "spa_bridge.h"
+#include "model/model_iec.h"
+#include "bridges/modbus/modbus_bridge.h"
+#include "bridges/spa/spa_bridge.h"
 
 #include <cs101_information_objects.h>
 #include <cs101_slave.h>

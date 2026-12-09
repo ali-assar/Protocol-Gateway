@@ -24,9 +24,9 @@
 #include "iec61850_dynamic_model.h"
 #include "iec61850_model.h"
 #include "mms_value.h"
-#include "modbus_bridge.h"
-#include "spa_bridge.h"
-#include "iec60870_bridge.h"
+#include "bridges/modbus/modbus_bridge.h"
+#include "bridges/spa/spa_bridge.h"
+#include "bridges/iec60870/iec60870_bridge.h"
 
 static volatile sig_atomic_t server_stop_requested = 0;
 

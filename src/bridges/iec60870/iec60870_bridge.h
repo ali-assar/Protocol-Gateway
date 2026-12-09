@@ -2,7 +2,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
-#include "mapping.h"
+#include "config/mapping.h"
 
 struct ServerCtx;
 typedef struct Iec60870Bridge Iec60870Bridge;

@@ -1,8 +1,8 @@
 #define _DEFAULT_SOURCE
 
 #include "spa_bridge.h"
-#include "model_iec.h"
-#include "mapping.h"
+#include "model/model_iec.h"
+#include "config/mapping.h"
 #include "spa_protocol.h"
 
 #include "iec61850_common.h"

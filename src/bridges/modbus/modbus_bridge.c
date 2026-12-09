@@ -1,7 +1,7 @@
 #define _DEFAULT_SOURCE
 
 #include "modbus_bridge.h"
-#include "model_iec.h"
+#include "model/model_iec.h"
 
 #include "iec61850_common.h"
 #include <errno.h>

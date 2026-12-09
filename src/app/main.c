@@ -15,10 +15,10 @@
 #include <errno.h>
 #include <arpa/inet.h>
 
-#include "icd_parser.h"
-#include "model_iec.h"
-#include "mapping.h"
-#include "iec60870_bridge.h"
+#include "model/icd_parser.h"
+#include "model/model_iec.h"
+#include "config/mapping.h"
+#include "bridges/iec60870/iec60870_bridge.h"
 
 #define DEFAULT_PORT 102
 
