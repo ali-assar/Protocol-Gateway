@@ -1,6 +1,6 @@
 # IEC 61850 site concentrator
 
-Protocol Gateway can collect read-only MMS telemetry from configured IEDs and publish mapped points through IEC 60870-5-101 and IEC 60870-5-104. Run it without a local MMS server, or add MMS inputs to an existing gateway that serves a local SCL model and Modbus.
+Protocol Gateway can collect MMS telemetry from configured IEDs and publish mapped points through IEC 60870-5-101 and IEC 60870-5-104. Run it without a local MMS server, or add MMS inputs to an existing gateway that serves a local SCL model and Modbus.
 
 ```mermaid
 flowchart LR
@@ -55,4 +55,4 @@ The journal retains pending events and a bounded tail of up to 16,384 events han
 
 Set `diagnostics` to a separate writable file path. The gateway updates it atomically with per-IED connection status, reporting mode, last report time, stale count, gaps, dropped events and global queue depth. Check these counters after reconnect or a journal error.
 
-Use a trusted control network and assign report blocks that no other client uses. Remote rows reject command mappings. Test report ownership, buffering, point quality, timestamps and serial turnaround on the actual devices before commissioning.
+Use a trusted control network and assign report blocks that no other client uses. Remote rows accept only telemetry by default. See [Mapped protocol controls](CONTROLS.md) to explicitly enable a writable MMS binding. Test report ownership, buffering, point quality, timestamps and serial turnaround on the actual devices before commissioning.

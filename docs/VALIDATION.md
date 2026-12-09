@@ -4,6 +4,8 @@ Run `make check` on a Linux host. The tests use a synthetic SCL fixture, tempora
 
 The MMS concentrator test uses two loopback IEDs and checks report order, polling fallback, disconnect quality, IEC 101 over linked pseudoterminals, and replay from a journal after restart.
 
+The control tests exercise IEC 101, IEC 104 and local MMS ingress, Modbus RTU/TCP writes, upstream MMS select-before-operate, and negative termination when readback is missing.
+
 For deployment commissioning, test the target image and final engineering files:
 
 1. Run `--validate` with the exact command line or use `dyn-io-run validate` with the target UCI settings.
