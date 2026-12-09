@@ -93,6 +93,7 @@ static void print_usage(FILE* stream, const char* prog)
             "Usage: %s <model.cid|--concentrator> [tcp_port] [options]\n"
             "       %s --mms-inventory JSON > draft-points.csv\n"
             "  --mms-sources JSON   Configured IEC 61850 clients for remote point-map rows\n"
+            "  --enable-mms-controls  Allow commands on explicitly writable remote points\n"
             "  -h, --help           Show this help\n"
             "  --ied NAME           Logical IED name filter\n"
             "  --ap ACCESSPOINT     Access point name\n"
@@ -244,6 +245,10 @@ int main(int argc, char** argv)
         }
         else if (strcmp(argv[argi], "--validate") == 0) {
             validate_only = true;
+            argi++;
+        }
+        else if (!strcmp(argv[argi], "--enable-mms-controls")) {
+            iec60870.enable_mms_controls = true;
             argi++;
         }
         else if (!strcmp(argv[argi], "--mms-sources")) {
@@ -450,6 +455,10 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    if (iec60870.enable_mms_controls && !iec60870.mms_sources) {
+        fprintf(stderr, "--enable-mms-controls requires --mms-sources\n");
+        return 1;
+    }
     if ((headless || iec60870.mms_sources) &&
         (!iec60870.mms_sources || !iec60870.point_map ||
          (!iec60870.port104 && !iec60870.serial101))) {
