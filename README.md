@@ -42,4 +42,4 @@ Remove `--validate` and add `--mms-bind 127.0.0.1 --iec104-bind 127.0.0.1` for a
 
 ## Credits and licensing
 
-The gateway was authored by Kiarash Mebadi at Azarakhsh Maham Shargh. Each pinned dependency includes its own license. The gateway's root license is pending confirmation by the copyright owner.
+The gateway was authored by Kiarash Mebadi at Azarakhsh Maham Shargh. Each pinned dependency includes its own license. The gateway's root license is pending confirmation by the copyright owner. See the [licensing options](docs/LICENSING.md).
