@@ -8,11 +8,15 @@ EXTRA_LDFLAGS ?=
 
 BUILD := $(CURDIR)/build
 OUT_DIR ?= build
+PYTHON ?= python3
 BIN := iec61850_csv_server
 SRC := main.c mapping.c model_iec.c icd_parser.c modbus_bridge.c spa_protocol.c \
        spa_bridge.c iec60870_bridge.c
 HEADERS := $(wildcard *.h)
 OBJ := $(SRC:%.c=$(OUT_DIR)/%.o)
+CHECKS := tests/test_point_map_profiles.py tests/test_iec104_profile.py \
+          tests/verify_iec60870_type_ids.py tests/test_modbus_tcp.py \
+          tests/test_modbus_tcp_command.py
 
 IEC61850_SOURCE := third_party/libiec61850
 IEC61850_BUILD := $(BUILD)/libiec61850-host
@@ -45,10 +49,14 @@ else
 IEC61850_HOST_LIBS ?= -L"$(IECSDK)/lib" -liec61850
 endif
 
-.PHONY: all native libiec61850-host help clean objs objs-noxml FORCE
+.PHONY: all native libiec61850-host help clean objs objs-noxml check FORCE
 
 all: native
 native: $(BIN)
+
+check: $(BIN)
+	@set -e; for test in $(CHECKS); do $(PYTHON) "$$test"; done
+
 libiec61850-host: $(IECSDK_INSTALL_HOST)/lib/libiec61850.a
 
 # Track the checked-out revision independently of submodule directory mtimes.
@@ -100,6 +108,7 @@ clean:
 	rm -rf "$(BUILD)"
 
 help:
+	@echo 'make check             Build and run the local gateway integration checks'
 	@echo 'make native            Build the Linux host gateway and pinned dependencies'
 	@echo 'make libiec61850-host  Build the host SDK in build/iec61850-sdk'
 	@echo 'make clean             Remove the default build directory and binaries'

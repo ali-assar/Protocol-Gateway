@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<SCL xmlns="http://www.iec.ch/61850/2003/SCL">
+  <IED name="DemoIED">
+    <AccessPoint name="AP1">
+      <Server>
+        <LDevice inst="Demo">
+          <LN0 lnClass="LLN0" inst="" lnType="DemoLLN0"/>
+          <LN lnClass="GGIO" inst="1" lnType="DemoGGIO"/>
+        </LDevice>
+      </Server>
+    </AccessPoint>
+  </IED>
+  <DataTypeTemplates>
+    <LNodeType id="DemoLLN0" lnClass="LLN0">
+      <DO name="Mod" type="DemoMode"/>
+    </LNodeType>
+    <LNodeType id="DemoGGIO" lnClass="GGIO">
+      <DO name="Ind1" type="DemoSPS"/>
+      <DO name="Ind2" type="DemoSPS"/>
+      <DO name="IntIn1" type="DemoINS"/>
+      <DO name="AnIn1" type="DemoMV"/>
+      <DO name="SPCSO1" type="DemoSPC"/>
+    </LNodeType>
+    <DOType id="DemoMode" cdc="ENS">
+      <DA name="stVal" bType="Enum" type="DemoModeValue" fc="ST"/>
+    </DOType>
+    <DOType id="DemoSPS" cdc="SPS">
+      <DA name="stVal" bType="BOOLEAN" fc="ST" dchg="true"/>
+      <DA name="q" bType="Quality" fc="ST" qchg="true"/>
+      <DA name="t" bType="Timestamp" fc="ST"/>
+    </DOType>
+    <DOType id="DemoINS" cdc="INS">
+      <DA name="stVal" bType="INT32" fc="ST" dchg="true"/>
+    </DOType>
+    <DOType id="DemoMV" cdc="MV">
+      <DA name="mag" bType="Struct" type="DemoMagnitude" fc="MX" dchg="true"/>
+    </DOType>
+    <DOType id="DemoSPC" cdc="SPC">
+      <DA name="stVal" bType="BOOLEAN" fc="ST" dchg="true"/>
+      <DA name="ctlModel" bType="Enum" type="DemoControlModel" fc="CF">
+        <Val>direct-with-normal-security</Val>
+      </DA>
+      <DA name="Oper" bType="Struct" type="DemoOperate" fc="CO"/>
+    </DOType>
+    <DAType id="DemoMagnitude">
+      <BDA name="f" bType="FLOAT32"/>
+    </DAType>
+    <DAType id="DemoOperate">
+      <BDA name="ctlVal" bType="BOOLEAN"/>
+    </DAType>
+    <EnumType id="DemoModeValue">
+      <EnumVal ord="1">on</EnumVal>
+    </EnumType>
+    <EnumType id="DemoControlModel">
+      <EnumVal ord="1">direct-with-normal-security</EnumVal>
+    </EnumType>
+  </DataTypeTemplates>
+</SCL>
