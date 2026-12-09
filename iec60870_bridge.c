@@ -10,12 +10,14 @@
 #include <hal_serial.h>
 #include <iec60870_common.h>
 #include <iec60870_slave.h>
+#include <link_layer_parameters.h>
 #include <mms_value.h>
 
 #include <ctype.h>
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -115,6 +117,24 @@ static bool enabled(const char* text, bool default_value)
     return !strcasecmp(text, "1") || !strcasecmp(text, "true") || !strcasecmp(text, "yes");
 }
 
+static bool csv_address(const char* text, int max, int* value)
+{
+    if (!text || !*text || *text == '-') return false;
+    errno = 0;
+    char* end = NULL;
+    unsigned long parsed = strtoul(text, &end, 10);
+    if (errno || end == text || *end || parsed < 1 || parsed > (unsigned long)max) return false;
+    *value = (int)parsed;
+    return true;
+}
+
+static const char* profile_address(const CsvFields* header, const CsvFields* row,
+                                   const char* specific, const char* shared)
+{
+    const char* value = csv_get(header, row, specific);
+    return *value ? value : csv_get(header, row, shared);
+}
+
 static int source_id(const char* text)
 {
     if (!strcasecmp(text, "modbus")) return 1;
@@ -141,6 +161,8 @@ static MbType mb_id(const char* text)
     return MB_IREG;
 }
 
+static int status_base_type(int type);
+
 static bool append_map_row(MapTable* table, const CsvFields* header,
                            const CsvFields* row, bool command)
 {
@@ -154,9 +176,11 @@ static bool append_map_row(MapTable* table, const CsvFields* header,
     map.cdc = cdc_id(csv_get(header, row, "cdc"));
     if (map.cdc == CDC_UNKNOWN)
         map.cdc = command ? (atoi(csv_get(header, row, "command_type_id")) == C_DC_NA_1 ? CDC_DPC : CDC_SPC)
-                          : (atoi(csv_get(header, row, "status_type_id")) == M_DP_NA_1 ? CDC_DPC :
-                             (atoi(csv_get(header, row, "status_type_id")) == M_ME_NA_1 ||
-                              atoi(csv_get(header, row, "status_type_id")) == M_ME_NC_1) ? CDC_MV : CDC_SPS);
+                          : (status_base_type(atoi(csv_get(header, row, "status_type_id"))) == M_DP_NA_1 ? CDC_DPC :
+                             (status_base_type(atoi(csv_get(header, row, "status_type_id"))) == M_ME_NA_1 ||
+                              status_base_type(atoi(csv_get(header, row, "status_type_id"))) == M_ME_NB_1 ||
+                              status_base_type(atoi(csv_get(header, row, "status_type_id"))) == M_ME_NC_1 ||
+                              status_base_type(atoi(csv_get(header, row, "status_type_id"))) == M_ME_ND_1) ? CDC_MV : CDC_SPS);
     map.enabled = 1;
     if (source == 1) {
         const char* type = csv_get(header, row, command ? "command_modbus_type" : "modbus_type");
@@ -182,7 +206,7 @@ static bool append_map_row(MapTable* table, const CsvFields* header,
     return true;
 }
 
-bool iec60870_load_fieldbus_map(const char* path, MapTable* table,
+bool iec60870_load_fieldbus_map(const char* path, MapTable* table, MapBackend selected_backend,
                                  char* error, size_t error_size)
 {
     FILE* file = fopen(path, "r");
@@ -208,8 +232,9 @@ bool iec60870_load_fieldbus_map(const char* path, MapTable* table,
         if (!row.count || !row.columns[0][0] || row.columns[0][0] == '#') continue;
         if (!enabled(csv_get(&header, &row, "enabled"), true)) continue;
         int source = source_id(csv_get(&header, &row, "source"));
-        if (source < 0 || (source == 1 && !append_map_row(table, &header, &row, false)) ||
-            (source == 2 && !append_map_row(table, &header, &row, false)) ||
+        if (source > 0 && (source == 1 ? MAP_BACKEND_MODBUS : MAP_BACKEND_SPA) != selected_backend)
+            continue;
+        if (source < 0 || (source > 0 && !append_map_row(table, &header, &row, false)) ||
             (source > 0 && csv_get(&header, &row, "iec_control_path")[0] &&
              !append_map_row(table, &header, &row, true))) {
             snprintf(error, error_size, "invalid source or fieldbus columns at line %u", line_number);
@@ -221,10 +246,31 @@ bool iec60870_load_fieldbus_map(const char* path, MapTable* table,
     return okay;
 }
 
+static int status_base_type(int type)
+{
+    if (type == M_ME_ND_1) return M_ME_ND_1;
+    if (type >= M_SP_NA_1 && type <= M_IT_TA_1)
+        return (type & 1) ? type : type - 1;
+    if (type >= M_SP_TB_1 && type <= M_IT_TB_1)
+        return M_SP_NA_1 + (type - M_SP_TB_1) * 2;
+    return 0;
+}
+
 static bool status_type_supported(int type)
 {
-    return type == M_SP_NA_1 || type == M_DP_NA_1 || type == M_ME_NA_1 ||
-           type == M_ME_NC_1 || type == M_IT_NA_1;
+    return status_base_type(type) != 0;
+}
+
+static int largest_payload_size(int type)
+{
+    switch (status_base_type(type)) {
+        case M_SP_NA_1: case M_DP_NA_1: return 8; /* value/quality + CP56Time2a */
+        case M_ST_NA_1: return 9;
+        case M_BO_NA_1: case M_ME_NC_1: case M_IT_NA_1: return 12;
+        case M_ME_NA_1: case M_ME_NB_1: return 10;
+        case M_ME_ND_1: return 2;
+        default: return 12;
+    }
 }
 
 static bool load_points(Iec60870Bridge* bridge, const char* path)
@@ -256,90 +302,125 @@ static bool load_points(Iec60870Bridge* bridge, const char* path)
         if (!*source_text && bridge->options.address_map)
             source = bridge->ctx->mapping_loaded ?
                 (bridge->ctx->fieldbus == FIELD_BUS_SPA ? 2 : 1) : 0;
-        int ca = atoi(csv_get(&header, &row, "common_address"));
-        int ioa = atoi(csv_get(&header, &row, "ioa"));
-        int status_type = atoi(csv_get(&header, &row, "status_type_id"));
-        int command_type = atoi(csv_get(&header, &row, "command_type_id"));
-        bool use101 = enabled(csv_get(&header, &row, "iec101"), true);
-        bool use104 = enabled(csv_get(&header, &row, "iec104"), true);
-        const char* scale_text = csv_get(&header, &row, "scale");
-        double scale = *scale_text ? strtod(scale_text, NULL) : 1.0;
-        if (!*status_path || strlen(status_path) >= sizeof(((IecPoint*)0)->status_path) ||
-            strlen(control_path) >= sizeof(((IecPoint*)0)->control_path) ||
-            strlen(quality_path) >= sizeof(((IecPoint*)0)->quality_path) ||
-            strlen(timestamp_path) >= sizeof(((IecPoint*)0)->timestamp_path) ||
-            source < 0 || ca < 1 || ca > 65535 || ioa < 1 || ioa > 16777215 ||
-            !status_type_supported(status_type) || !isfinite(scale) || scale == 0 ||
-            (status_type == M_ME_NA_1 && !*scale_text) ||
-            (command_type && command_type != C_SC_NA_1 && command_type != C_DC_NA_1) ||
-            (command_type && (!*control_path || source == 0)) ||
-            (command_type == C_SC_NA_1 && status_type != M_SP_NA_1) ||
-            (command_type == C_DC_NA_1 && status_type != M_DP_NA_1) ||
-            (!use101 && !use104)) {
-            fprintf(stderr, "IEC 60870: invalid point map row %u\n", line_number);
-            okay = false; break;
-        }
-        for (size_t i = 0; i < bridge->count; ++i) {
-            IecPoint* other = &bridge->points[i];
-            if (other->ca == ca && other->ioa == ioa &&
-                ((use101 && other->use101) || (use104 && other->use104))) {
-                fprintf(stderr, "IEC 60870: duplicate CA/IOA at row %u\n", line_number);
+        if (source > 0 && !(source == 1 ? bridge->ctx->modbus_cfg.enabled : bridge->ctx->spa_cfg.enabled))
+            continue;
+        for (int profile = 101; profile <= 104; profile += 3) {
+            bool use101 = profile == 101;
+            bool use104 = profile == 104;
+            if (!enabled(csv_get(&header, &row, profile == 101 ? "iec101" : "iec104"), true))
+                continue;
+            if (bridge->count >= MAX_IEC_POINTS) { okay = false; break; }
+            int ca = 0, ioa = 0;
+            if (!csv_address(profile_address(&header, &row, profile == 101 ? "iec101_ca" : "iec104_ca", "common_address"), 65535, &ca) ||
+                !csv_address(profile_address(&header, &row, profile == 101 ? "iec101_ioa" : "iec104_ioa", "ioa"), 16777215, &ioa)) {
+                fprintf(stderr, "IEC 60870: invalid CA/IOA at row %u\n", line_number);
                 okay = false; break;
             }
+            int status_type = atoi(csv_get(&header, &row, "status_type_id"));
+            int base_status_type = status_base_type(status_type);
+            int command_type = atoi(csv_get(&header, &row, "command_type_id"));
+            int object_size = largest_payload_size(status_type);
+            if ((bridge->options.serial101 && use101 &&
+                 2 + bridge->options.cot_len101 + bridge->options.ca_len101 +
+                 bridge->options.ioa_len101 + object_size > bridge->options.max_asdu101) ||
+                (bridge->options.port104 && use104 &&
+                 2 + bridge->options.cot_len104 + bridge->options.ca_len104 +
+                 bridge->options.ioa_len104 + object_size > bridge->options.max_asdu104)) {
+                fprintf(stderr, "IEC 60870: row %u exceeds configured maximum ASDU size\n", line_number);
+                okay = false; break;
+            }
+            if ((bridge->options.serial101 && use101 &&
+                 (ca >= (1 << (8 * bridge->options.ca_len101)) ||
+                  ioa >= (1 << (8 * bridge->options.ioa_len101)))) ||
+                (bridge->options.port104 && use104 &&
+                 (ca >= (1 << (8 * bridge->options.ca_len104)) ||
+                  ioa >= (1 << (8 * bridge->options.ioa_len104))))) {
+                fprintf(stderr, "IEC 60870: row %u CA=%d IOA=%d exceeds enabled protocol address length\n",
+                        line_number, ca, ioa);
+                okay = false; break;
+            }
+            const char* scale_text = csv_get(&header, &row, "scale");
+            double scale = *scale_text ? strtod(scale_text, NULL) : 1.0;
+            if (!*status_path || strlen(status_path) >= sizeof(((IecPoint*)0)->status_path) ||
+                strlen(control_path) >= sizeof(((IecPoint*)0)->control_path) ||
+                strlen(quality_path) >= sizeof(((IecPoint*)0)->quality_path) ||
+                strlen(timestamp_path) >= sizeof(((IecPoint*)0)->timestamp_path) ||
+                source < 0 || ca < 1 || ca > 65535 || ioa < 1 || ioa > 16777215 ||
+                !status_type_supported(status_type) || !isfinite(scale) || scale == 0 ||
+                ((base_status_type == M_ME_NA_1 || base_status_type == M_ME_ND_1) &&
+                 (!*scale_text || scale <= 0)) ||
+                (command_type && command_type != C_SC_NA_1 && command_type != C_DC_NA_1) ||
+                (command_type && (!*control_path || source == 0)) ||
+                (command_type == C_SC_NA_1 && base_status_type != M_SP_NA_1) ||
+                (command_type == C_DC_NA_1 && base_status_type != M_DP_NA_1)) {
+                fprintf(stderr, "IEC 60870: invalid point map row %u\n", line_number);
+                okay = false; break;
+            }
+            for (size_t i = 0; i < bridge->count; ++i) {
+                IecPoint* other = &bridge->points[i];
+                if (other->ca == ca && other->ioa == ioa &&
+                    ((use101 && other->use101) || (use104 && other->use104))) {
+                    fprintf(stderr, "IEC 60870: duplicate CA/IOA at row %u\n", line_number);
+                    okay = false; break;
+                }
+            }
+            if (!okay) break;
+            IecPoint* expanded = realloc(bridge->points, (bridge->count + 1) * sizeof(*expanded));
+            if (!expanded) { okay = false; break; }
+            bridge->points = expanded;
+            IecPoint* point = &bridge->points[bridge->count];
+            memset(point, 0, sizeof(*point));
+            snprintf(point->status_path, sizeof(point->status_path), "%s", status_path);
+            snprintf(point->control_path, sizeof(point->control_path), "%s", control_path);
+            snprintf(point->quality_path, sizeof(point->quality_path), "%s", quality_path);
+            snprintf(point->timestamp_path, sizeof(point->timestamp_path), "%s", timestamp_path);
+            point->ca = ca; point->ioa = ioa; point->source = source;
+            point->status_type = status_type; point->command_type = command_type;
+            point->use101 = use101; point->use104 = use104; point->scale = scale;
+            point->status = serverctx_resolve_attribute(bridge->ctx, point->status_path);
+            if (!point->status) { fprintf(stderr, "IEC 60870: unresolved %s\n", point->status_path); okay = false; break; }
+            MmsValue* initial = IedServer_getAttributeValue(bridge->ctx->server, point->status);
+            MmsType value_type = initial ? MmsValue_getType(initial) : MMS_DATA_ACCESS_ERROR;
+            bool value_type_ok = base_status_type == M_SP_NA_1 ? value_type == MMS_BOOLEAN :
+                base_status_type == M_BO_NA_1 ?
+                    (value_type == MMS_BIT_STRING || value_type == MMS_INTEGER || value_type == MMS_UNSIGNED) :
+                base_status_type == M_DP_NA_1 || base_status_type == M_ST_NA_1 || base_status_type == M_IT_NA_1 ?
+                    (value_type == MMS_INTEGER || value_type == MMS_UNSIGNED) :
+                    (value_type == MMS_INTEGER || value_type == MMS_UNSIGNED || value_type == MMS_FLOAT);
+            if (!value_type_ok) {
+                fprintf(stderr, "IEC 60870: incompatible status type for %s\n", point->status_path);
+                okay = false; break;
+            }
+            if (*quality_path) {
+                point->quality_attribute = serverctx_resolve_attribute(bridge->ctx, quality_path);
+                MmsValue* quality_value = point->quality_attribute ?
+                    IedServer_getAttributeValue(bridge->ctx->server, point->quality_attribute) : NULL;
+                if (!quality_value || MmsValue_getType(quality_value) != MMS_BIT_STRING) {
+                    fprintf(stderr, "IEC 60870: incompatible quality path %s\n", quality_path);
+                    okay = false; break;
+                }
+            }
+            if (*timestamp_path) {
+                point->timestamp_attribute = serverctx_resolve_attribute(bridge->ctx, timestamp_path);
+                MmsValue* time_value = point->timestamp_attribute ?
+                    IedServer_getAttributeValue(bridge->ctx->server, point->timestamp_attribute) : NULL;
+                if (!time_value || MmsValue_getType(time_value) != MMS_UTC_TIME) {
+                    fprintf(stderr, "IEC 60870: incompatible timestamp path %s\n", timestamp_path);
+                    okay = false; break;
+                }
+            }
+            if (command_type && source > 0) {
+                bool found = false;
+                for (size_t j = 0; j < bridge->ctx->map_binding_count; ++j) {
+                    MapBinding* binding = &bridge->ctx->map_bindings[j];
+                    if (binding->row && !strcmp(binding->row->iec_path, control_path) &&
+                        !strcasecmp(binding->row->fc, "CO")) { found = true; break; }
+                }
+                if (!found) { fprintf(stderr, "IEC 60870: no control binding for %s\n", control_path); okay = false; break; }
+            }
+            bridge->count++;
         }
         if (!okay) break;
-        IecPoint* expanded = realloc(bridge->points, (bridge->count + 1) * sizeof(*expanded));
-        if (!expanded) { okay = false; break; }
-        bridge->points = expanded;
-        IecPoint* point = &bridge->points[bridge->count];
-        memset(point, 0, sizeof(*point));
-        snprintf(point->status_path, sizeof(point->status_path), "%s", status_path);
-        snprintf(point->control_path, sizeof(point->control_path), "%s", control_path);
-        snprintf(point->quality_path, sizeof(point->quality_path), "%s", quality_path);
-        snprintf(point->timestamp_path, sizeof(point->timestamp_path), "%s", timestamp_path);
-        point->ca = ca; point->ioa = ioa; point->source = source;
-        point->status_type = status_type; point->command_type = command_type;
-        point->use101 = use101; point->use104 = use104; point->scale = scale;
-        point->status = serverctx_resolve_attribute(bridge->ctx, point->status_path);
-        if (!point->status) { fprintf(stderr, "IEC 60870: unresolved %s\n", point->status_path); okay = false; break; }
-        MmsValue* initial = IedServer_getAttributeValue(bridge->ctx->server, point->status);
-        MmsType value_type = initial ? MmsValue_getType(initial) : MMS_DATA_ACCESS_ERROR;
-        bool value_type_ok = status_type == M_SP_NA_1 ? value_type == MMS_BOOLEAN :
-            status_type == M_DP_NA_1 || status_type == M_IT_NA_1 ?
-                (value_type == MMS_INTEGER || value_type == MMS_UNSIGNED) :
-                (value_type == MMS_INTEGER || value_type == MMS_UNSIGNED || value_type == MMS_FLOAT);
-        if (!value_type_ok) {
-            fprintf(stderr, "IEC 60870: incompatible status type for %s\n", point->status_path);
-            okay = false; break;
-        }
-        if (*quality_path) {
-            point->quality_attribute = serverctx_resolve_attribute(bridge->ctx, quality_path);
-            MmsValue* quality_value = point->quality_attribute ?
-                IedServer_getAttributeValue(bridge->ctx->server, point->quality_attribute) : NULL;
-            if (!quality_value || MmsValue_getType(quality_value) != MMS_BIT_STRING) {
-                fprintf(stderr, "IEC 60870: incompatible quality path %s\n", quality_path);
-                okay = false; break;
-            }
-        }
-        if (*timestamp_path) {
-            point->timestamp_attribute = serverctx_resolve_attribute(bridge->ctx, timestamp_path);
-            MmsValue* time_value = point->timestamp_attribute ?
-                IedServer_getAttributeValue(bridge->ctx->server, point->timestamp_attribute) : NULL;
-            if (!time_value || MmsValue_getType(time_value) != MMS_UTC_TIME) {
-                fprintf(stderr, "IEC 60870: incompatible timestamp path %s\n", timestamp_path);
-                okay = false; break;
-            }
-        }
-        if (command_type && source > 0) {
-            bool found = false;
-            for (size_t j = 0; j < bridge->ctx->map_binding_count; ++j) {
-                MapBinding* binding = &bridge->ctx->map_bindings[j];
-                if (binding->row && !strcmp(binding->row->iec_path, control_path) &&
-                    !strcasecmp(binding->row->fc, "CO")) { found = true; break; }
-            }
-            if (!found) { fprintf(stderr, "IEC 60870: no control binding for %s\n", control_path); okay = false; break; }
-        }
-        bridge->count++;
     }
     free(header_storage); free(line); fclose(file);
     return okay && bridge->count > 0;
@@ -361,6 +442,7 @@ static bool read_point(Iec60870Bridge* bridge, IecPoint* point,
             case MMS_BOOLEAN: *value = MmsValue_getBoolean(mms) ? 1 : 0; okay = true; break;
             case MMS_INTEGER: *value = MmsValue_toInt64(mms); okay = true; break;
             case MMS_UNSIGNED: *value = MmsValue_toUint32(mms); okay = true; break;
+            case MMS_BIT_STRING: *value = MmsValue_getBitStringAsInteger(mms); okay = true; break;
             case MMS_FLOAT: *value = MmsValue_toFloat(mms); okay = true; break;
             default: break;
         }
@@ -395,32 +477,76 @@ static bool read_point(Iec60870Bridge* bridge, IecPoint* point,
 static InformationObject make_object(IecPoint* point, double value, QualityDescriptor quality,
                                      bool timestamped, uint64_t timestamp_ms)
 {
-    struct sCP56Time2a timestamp_storage;
-    CP56Time2a timestamp = NULL;
-    if (timestamped)
-        timestamp = CP56Time2a_createFromMsTimestamp(&timestamp_storage, timestamp_ms);
-    if (point->status_type == M_ME_NA_1 && fabs(value / point->scale) > 1.0) {
+    int base_type = status_base_type(point->status_type);
+    int wire_type = point->status_type;
+    if (timestamped && wire_type == base_type && base_type != M_ME_ND_1)
+        wire_type = M_SP_TB_1 + (base_type - M_SP_NA_1) / 2;
+    struct sCP24Time2a timestamp24_storage = {{0}};
+    CP24Time2a timestamp24 = NULL;
+    struct sCP56Time2a timestamp56_storage;
+    CP56Time2a timestamp56 = NULL;
+    if (wire_type >= M_SP_TA_1 && wire_type <= M_IT_TA_1 && !(wire_type & 1)) {
+        timestamp24 = &timestamp24_storage;
+        CP24Time2a_setMinute(timestamp24, (int)((timestamp_ms / 60000) % 60));
+        CP24Time2a_setSecond(timestamp24, (int)((timestamp_ms / 1000) % 60));
+        CP24Time2a_setMillisecond(timestamp24, (int)(timestamp_ms % 1000));
+    }
+    else if (wire_type >= M_SP_TB_1 && wire_type <= M_IT_TB_1)
+        timestamp56 = CP56Time2a_createFromMsTimestamp(&timestamp56_storage, timestamp_ms);
+    if ((base_type == M_ME_NA_1 || base_type == M_ME_ND_1) &&
+        fabs(value / point->scale) > 1.0) {
         quality |= IEC60870_QUALITY_OVERFLOW;
         value = value < 0 ? -point->scale : point->scale;
     }
-    switch (point->status_type) {
+    switch (base_type) {
         case M_SP_NA_1:
-            if (timestamp) return (InformationObject)SinglePointWithCP56Time2a_create(NULL, point->ioa, value != 0, quality, timestamp);
+            if (timestamp24) return (InformationObject)SinglePointWithCP24Time2a_create(NULL, point->ioa, value != 0, quality, timestamp24);
+            if (timestamp56) return (InformationObject)SinglePointWithCP56Time2a_create(NULL, point->ioa, value != 0, quality, timestamp56);
             return (InformationObject)SinglePointInformation_create(NULL, point->ioa, value != 0, quality);
         case M_DP_NA_1:
-            if (timestamp) return (InformationObject)DoublePointWithCP56Time2a_create(NULL, point->ioa, (DoublePointValue)((int)value & 3), quality, timestamp);
-            return (InformationObject)DoublePointInformation_create(NULL, point->ioa, (DoublePointValue)((int)value & 3), quality);
+            if (value < 0 || value > 3) quality |= IEC60870_QUALITY_INVALID;
+            if (timestamp24) return (InformationObject)DoublePointWithCP24Time2a_create(NULL, point->ioa, value < 0 || value > 3 ? 0 : (DoublePointValue)(int)value, quality, timestamp24);
+            if (timestamp56) return (InformationObject)DoublePointWithCP56Time2a_create(NULL, point->ioa, value < 0 || value > 3 ? 0 : (DoublePointValue)(int)value, quality, timestamp56);
+            return (InformationObject)DoublePointInformation_create(NULL, point->ioa, value < 0 || value > 3 ? 0 : (DoublePointValue)(int)value, quality);
+        case M_ST_NA_1: {
+            if (value < -64 || value > 63) quality |= IEC60870_QUALITY_OVERFLOW;
+            int step = value < -64 ? -64 : value > 63 ? 63 : (int)lrint(value);
+            if (timestamp24) return (InformationObject)StepPositionWithCP24Time2a_create(NULL, point->ioa, step, false, quality, timestamp24);
+            if (timestamp56) return (InformationObject)StepPositionWithCP56Time2a_create(NULL, point->ioa, step, false, quality, timestamp56);
+            return (InformationObject)StepPositionInformation_create(NULL, point->ioa, step, false, quality);
+        }
+        case M_BO_NA_1: {
+            if (value < 0 || value > UINT32_MAX) quality |= IEC60870_QUALITY_OVERFLOW;
+            uint32_t bits = value < 0 ? 0 : value > UINT32_MAX ? UINT32_MAX : (uint32_t)value;
+            if (timestamp24) return (InformationObject)Bitstring32WithCP24Time2a_createEx(NULL, point->ioa, bits, quality, timestamp24);
+            if (timestamp56) return (InformationObject)Bitstring32WithCP56Time2a_createEx(NULL, point->ioa, bits, quality, timestamp56);
+            return (InformationObject)BitString32_createEx(NULL, point->ioa, bits, quality);
+        }
         case M_ME_NA_1:
-            if (timestamp) return (InformationObject)MeasuredValueNormalizedWithCP56Time2a_create(NULL, point->ioa, (float)(value / point->scale), quality, timestamp);
+            if (timestamp24) return (InformationObject)MeasuredValueNormalizedWithCP24Time2a_create(NULL, point->ioa, (float)(value / point->scale), quality, timestamp24);
+            if (timestamp56) return (InformationObject)MeasuredValueNormalizedWithCP56Time2a_create(NULL, point->ioa, (float)(value / point->scale), quality, timestamp56);
             return (InformationObject)MeasuredValueNormalized_create(NULL, point->ioa, (float)(value / point->scale), quality);
+        case M_ME_NB_1: {
+            if (value < INT16_MIN || value > INT16_MAX) quality |= IEC60870_QUALITY_OVERFLOW;
+            int scaled = value < INT16_MIN ? INT16_MIN : value > INT16_MAX ? INT16_MAX : (int)lrint(value);
+            if (timestamp24) return (InformationObject)MeasuredValueScaledWithCP24Time2a_create(NULL, point->ioa, scaled, quality, timestamp24);
+            if (timestamp56) return (InformationObject)MeasuredValueScaledWithCP56Time2a_create(NULL, point->ioa, scaled, quality, timestamp56);
+            return (InformationObject)MeasuredValueScaled_create(NULL, point->ioa, scaled, quality);
+        }
         case M_ME_NC_1:
-            if (timestamp) return (InformationObject)MeasuredValueShortWithCP56Time2a_create(NULL, point->ioa, (float)value, quality, timestamp);
+            if (timestamp24) return (InformationObject)MeasuredValueShortWithCP24Time2a_create(NULL, point->ioa, (float)value, quality, timestamp24);
+            if (timestamp56) return (InformationObject)MeasuredValueShortWithCP56Time2a_create(NULL, point->ioa, (float)value, quality, timestamp56);
             return (InformationObject)MeasuredValueShort_create(NULL, point->ioa, (float)value, quality);
+        case M_ME_ND_1:
+            return (InformationObject)MeasuredValueNormalizedWithoutQuality_create(NULL, point->ioa, (float)(value / point->scale));
         case M_IT_NA_1: {
-            BinaryCounterReading counter = BinaryCounterReading_create(NULL, (int32_t)value, 0, false, false,
+            bool outside = value < INT32_MIN || value > INT32_MAX;
+            int32_t total = value < INT32_MIN ? INT32_MIN : value > INT32_MAX ? INT32_MAX : (int32_t)llrint(value);
+            BinaryCounterReading counter = BinaryCounterReading_create(NULL, total, 0, outside, false,
                                                                         (quality & IEC60870_QUALITY_INVALID) != 0);
-            InformationObject object = timestamp ?
-                (InformationObject)IntegratedTotalsWithCP56Time2a_create(NULL, point->ioa, counter, timestamp) :
+            InformationObject object = timestamp24 ?
+                (InformationObject)IntegratedTotalsWithCP24Time2a_create(NULL, point->ioa, counter, timestamp24) :
+                timestamp56 ? (InformationObject)IntegratedTotalsWithCP56Time2a_create(NULL, point->ioa, counter, timestamp56) :
                 (InformationObject)IntegratedTotals_create(NULL, point->ioa, counter);
             BinaryCounterReading_destroy(counter);
             return object;
@@ -438,7 +564,9 @@ static CS101_ASDU point_asdu(Iec60870Bridge* bridge, IecPoint* point, bool is101
     double value;
     QualityDescriptor quality;
     uint64_t timestamp_ms;
-    read_point(bridge, point, &value, &quality, &timestamp_ms);
+    bool value_available = read_point(bridge, point, &value, &quality, &timestamp_ms);
+    if (!value_available && status_base_type(point->status_type) == M_ME_ND_1)
+        return NULL; /* Type 21 has no quality bit to mark an unavailable value. */
     CS101_ASDU asdu = CS101_ASDU_create(parameters, false, cot, oa, point->ca, false, false);
     if (!asdu) return NULL;
     InformationObject object = make_object(point, value, quality, cot == CS101_COT_SPONTANEOUS, timestamp_ms);
@@ -457,13 +585,20 @@ static bool interrogation(void* parameter, IMasterConnection connection, CS101_A
     bool is101 = bridge->slave101 &&
         IMasterConnection_getApplicationLayerParameters(connection) == CS101_Slave_getAppLayerParameters(bridge->slave101);
     int ca = CS101_ASDU_getCA(request);
-    fprintf(stderr, "IEC 60870: GI CA=%d QOI=%u protocol=%s\n", ca, qoi, is101 ? "101" : "104");
-    if (qoi != 20) { IMasterConnection_sendACT_CON(connection, request, true); return true; }
+    fprintf(stderr, "IEC %s: GI received CA=%d QOI=%u\n", is101 ? "101" : "104", ca, qoi);
+    if (qoi != 20) {
+        fprintf(stderr, "IEC %s: GI CA=%d rejected (only station QOI=20 is supported)\n",
+                is101 ? "101" : "104", ca);
+        IMasterConnection_sendACT_CON(connection, request, true);
+        return true;
+    }
     bool found_ca = false;
     for (size_t i = 0; i < bridge->count; ++i)
         if (bridge->points[i].ca == ca &&
             (is101 ? bridge->points[i].use101 : bridge->points[i].use104)) found_ca = true;
     if (!found_ca) {
+        fprintf(stderr, "IEC %s: GI CA=%d rejected (no mapped points)\n",
+                is101 ? "101" : "104", ca);
         CS101_ASDU_setCOT(request, CS101_COT_UNKNOWN_CA);
         CS101_ASDU_setNegative(request, true);
         IMasterConnection_sendASDU(connection, request);
@@ -484,6 +619,8 @@ static bool interrogation(void* parameter, IMasterConnection connection, CS101_A
     }
     if (!all_sent) CS101_ASDU_setNegative(request, true);
     IMasterConnection_sendACT_TERM(connection, request);
+    fprintf(stderr, "IEC %s: GI CA=%d %s; ACT_TERM sent\n",
+            is101 ? "101" : "104", ca, all_sent ? "complete" : "incomplete");
     return true;
 }
 
@@ -492,14 +629,23 @@ static bool read_handler(void* parameter, IMasterConnection connection, CS101_AS
     Iec60870Bridge* bridge = parameter;
     bool is101 = bridge->slave101 &&
         IMasterConnection_getApplicationLayerParameters(connection) == CS101_Slave_getAppLayerParameters(bridge->slave101);
+    fprintf(stderr, "IEC %s: read received CA=%d IOA=%d\n", is101 ? "101" : "104",
+            CS101_ASDU_getCA(request), ioa);
     for (size_t i = 0; i < bridge->count; ++i) {
         IecPoint* point = &bridge->points[i];
         if (point->ca != CS101_ASDU_getCA(request) || point->ioa != ioa ||
             (is101 ? !point->use101 : !point->use104)) continue;
         CS101_ASDU response = point_asdu(bridge, point, is101, CS101_COT_REQUEST, CS101_ASDU_getOA(request));
-        if (response) { IMasterConnection_sendASDU(connection, response); CS101_ASDU_destroy(response); }
+        if (response) {
+            bool sent = IMasterConnection_sendASDU(connection, response);
+            fprintf(stderr, "IEC %s: read CA=%d IOA=%d %s\n", is101 ? "101" : "104",
+                    point->ca, ioa, sent ? "response sent" : "response send failed");
+            CS101_ASDU_destroy(response);
+        }
         return true;
     }
+    fprintf(stderr, "IEC %s: read CA=%d IOA=%d rejected (unmapped)\n",
+            is101 ? "101" : "104", CS101_ASDU_getCA(request), ioa);
     CS101_ASDU_setCOT(request, CS101_COT_UNKNOWN_IOA);
     CS101_ASDU_setNegative(request, true);
     IMasterConnection_sendASDU(connection, request);
@@ -513,6 +659,8 @@ static bool command_handler(void* parameter, IMasterConnection connection, CS101
         IMasterConnection_getApplicationLayerParameters(connection) == CS101_Slave_getAppLayerParameters(bridge->slave101);
     int type = CS101_ASDU_getTypeID(request);
     if (type != C_SC_NA_1 && type != C_DC_NA_1) {
+        fprintf(stderr, "IEC %s: ASDU type=%d rejected (unsupported command type)\n",
+                is101 ? "101" : "104", type);
         CS101_ASDU_setCOT(request, CS101_COT_UNKNOWN_TYPE_ID);
         CS101_ASDU_setNegative(request, true);
         IMasterConnection_sendASDU(connection, request);
@@ -520,6 +668,9 @@ static bool command_handler(void* parameter, IMasterConnection connection, CS101
     }
     if (CS101_ASDU_getCOT(request) != CS101_COT_ACTIVATION ||
         CS101_ASDU_getNumberOfElements(request) != 1) {
+        fprintf(stderr, "IEC %s: command type=%d CA=%d rejected (COT=%d elements=%d)\n",
+                is101 ? "101" : "104", type, CS101_ASDU_getCA(request),
+                CS101_ASDU_getCOT(request), CS101_ASDU_getNumberOfElements(request));
         CS101_ASDU_setCOT(request, CS101_COT_UNKNOWN_COT);
         CS101_ASDU_setNegative(request, true);
         IMasterConnection_sendASDU(connection, request);
@@ -532,7 +683,12 @@ static bool command_handler(void* parameter, IMasterConnection connection, CS101
                                     : DoubleCommand_isSelect((DoubleCommand)object);
     int value = type == C_SC_NA_1 ? (SingleCommand_getState((SingleCommand)object) ? 1 : 0)
                                   : (int)DoubleCommand_getState((DoubleCommand)object);
+    fprintf(stderr, "IEC %s: command received type=%d CA=%d IOA=%d value=%d select=%d test=%d\n",
+            is101 ? "101" : "104", type, CS101_ASDU_getCA(request), ioa, value,
+            select, CS101_ASDU_isTest(request));
     if (CS101_ASDU_isTest(request) || (type == C_DC_NA_1 && (value < 1 || value > 2))) {
+        fprintf(stderr, "IEC %s: command CA=%d IOA=%d rejected (test or invalid double-point value)\n",
+                is101 ? "101" : "104", CS101_ASDU_getCA(request), ioa);
         InformationObject_destroy(object);
         IMasterConnection_sendACT_CON(connection, request, true);
         return true;
@@ -569,7 +725,7 @@ static bool command_handler(void* parameter, IMasterConnection connection, CS101
                         point->pending_request = clone;
                         point->pending_connection = connection;
                         point->pending_target = value;
-                        point->pending_deadline_ms = monotonic_ms() + 10000;
+                        point->pending_deadline_ms = monotonic_ms() + bridge->options.command_timeout_ms;
                     } else CS101_ASDU_destroy(clone);
                 }
                 else if (clone) CS101_ASDU_destroy(clone);
@@ -580,11 +736,17 @@ static bool command_handler(void* parameter, IMasterConnection connection, CS101
     }
     InformationObject_destroy(object);
     if (!known) {
+        fprintf(stderr, "IEC %s: command CA=%d IOA=%d rejected (no writable mapping for type=%d)\n",
+                is101 ? "101" : "104", CS101_ASDU_getCA(request), ioa, type);
         CS101_ASDU_setCOT(request, CS101_COT_UNKNOWN_IOA);
         CS101_ASDU_setNegative(request, true);
         IMasterConnection_sendASDU(connection, request);
         return true;
     }
+    fprintf(stderr, "IEC %s: command CA=%d IOA=%d %s %s; sending %s ACT_CON\n",
+            is101 ? "101" : "104", CS101_ASDU_getCA(request), ioa,
+            select ? "select" : "execute", accepted ? "accepted" : "rejected",
+            accepted ? "positive" : "negative");
     IMasterConnection_sendACT_CON(connection, request, !accepted);
     /* ACT_TERM follows confirmed feedback (or a negative timeout), not enqueue. */
     return true;
@@ -593,6 +755,10 @@ static bool command_handler(void* parameter, IMasterConnection connection, CS101
 static void connection_event(void* parameter, IMasterConnection connection,
                              CS104_PeerConnectionEvent event)
 {
+    const char* label = event == CS104_CON_EVENT_CONNECTION_OPENED ? "connected" :
+                        event == CS104_CON_EVENT_ACTIVATED ? "STARTDT activated" :
+                        event == CS104_CON_EVENT_DEACTIVATED ? "deactivated" : "disconnected";
+    fprintf(stderr, "IEC 104: client %s\n", label);
     if (event != CS104_CON_EVENT_CONNECTION_CLOSED) return;
     Iec60870Bridge* bridge = parameter;
     pthread_mutex_lock(&bridge->pending_mutex);
@@ -629,8 +795,24 @@ bool iec60870_bridge_start(Iec60870Bridge* bridge)
     if (bridge->options.port104) {
         int queue_size = (int)bridge->count + 16;
         if (queue_size < 128) queue_size = 128;
-        bridge->slave104 = CS104_Slave_create(queue_size, queue_size);
+        bridge->slave104 = CS104_Slave_create(
+            bridge->options.low_queue104 ? bridge->options.low_queue104 : queue_size,
+            bridge->options.high_queue104 ? bridge->options.high_queue104 : queue_size);
         if (!bridge->slave104) return false;
+        CS101_AppLayerParameters app104 = CS104_Slave_getAppLayerParameters(bridge->slave104);
+        app104->sizeOfCOT = bridge->options.cot_len104;
+        app104->sizeOfCA = bridge->options.ca_len104;
+        app104->sizeOfIOA = bridge->options.ioa_len104;
+        app104->originatorAddress = bridge->options.oa104;
+        app104->maxSizeOfASDU = bridge->options.max_asdu104;
+        CS104_APCIParameters apci = CS104_Slave_getConnectionParameters(bridge->slave104);
+        apci->k = bridge->options.k104; apci->w = bridge->options.w104;
+        apci->t0 = bridge->options.t0_104; apci->t1 = bridge->options.t1_104;
+        apci->t2 = bridge->options.t2_104; apci->t3 = bridge->options.t3_104;
+        CS104_Slave_setMaxOpenConnections(bridge->slave104, bridge->options.max_connections104);
+        CS104_Slave_setServerMode(bridge->slave104,
+            bridge->options.redundancy_mode104 ? CS104_MODE_CONNECTION_IS_REDUNDANCY_GROUP :
+                                                 CS104_MODE_SINGLE_REDUNDANCY_GROUP);
         CS104_Slave_setLocalAddress(bridge->slave104, bridge->options.bind_address ? bridge->options.bind_address : "0.0.0.0");
         CS104_Slave_setLocalPort(bridge->slave104, bridge->options.port104);
         CS104_Slave_setInterrogationHandler(bridge->slave104, interrogation, bridge);
@@ -638,7 +820,18 @@ bool iec60870_bridge_start(Iec60870Bridge* bridge)
         CS104_Slave_setASDUHandler(bridge->slave104, command_handler, bridge);
         CS104_Slave_setConnectionEventHandler(bridge->slave104, connection_event, bridge);
         CS104_Slave_start(bridge->slave104);
-        if (!CS104_Slave_isRunning(bridge->slave104)) return false;
+        if (!CS104_Slave_isRunning(bridge->slave104)) {
+            fprintf(stderr, "IEC 104: failed to listen on %s:%d\n",
+                    bridge->options.bind_address ? bridge->options.bind_address : "0.0.0.0",
+                    bridge->options.port104);
+            return false;
+        }
+        size_t enabled_points = 0;
+        for (size_t i = 0; i < bridge->count; ++i)
+            if (bridge->points[i].use104) enabled_points++;
+        fprintf(stderr, "IEC 104: listening on %s:%d; mapped points=%zu\n",
+                bridge->options.bind_address ? bridge->options.bind_address : "0.0.0.0",
+                bridge->options.port104, enabled_points);
     }
     if (bridge->options.serial101) {
         bridge->serial = SerialPort_create(bridge->options.serial101, bridge->options.baud101,
@@ -647,10 +840,26 @@ bool iec60870_bridge_start(Iec60870Bridge* bridge)
         if (!bridge->serial || !SerialPort_open(bridge->serial)) return false;
         int queue_size = (int)bridge->count + 16;
         if (queue_size < 64) queue_size = 64;
-        bridge->slave101 = CS101_Slave_createEx(bridge->serial, NULL, NULL,
+        struct sLinkLayerParameters link101 = {
+            .addressLength = bridge->options.link_address_len101,
+            .timeoutForAck = bridge->options.ack_timeout_ms101,
+            .timeoutRepeat = bridge->options.repeat_timeout_ms101,
+            .timeoutLinkState = bridge->options.link_state_timeout_ms101,
+            .useSingleCharACK = bridge->options.single_char_ack101
+        };
+        struct sCS101_AppLayerParameters app101 = {
+            .sizeOfTypeId = 1, .sizeOfVSQ = 1,
+            .sizeOfCOT = bridge->options.cot_len101,
+            .originatorAddress = bridge->options.oa101,
+            .sizeOfCA = bridge->options.ca_len101,
+            .sizeOfIOA = bridge->options.ioa_len101,
+            .maxSizeOfASDU = bridge->options.max_asdu101
+        };
+        bridge->slave101 = CS101_Slave_createEx(bridge->serial, &link101, &app101,
                                                 bridge->options.balanced101 ? IEC60870_LINK_LAYER_BALANCED
                                                                              : IEC60870_LINK_LAYER_UNBALANCED,
-                                                queue_size, queue_size);
+                                                bridge->options.class1_queue101 ? bridge->options.class1_queue101 : queue_size,
+                                                bridge->options.class2_queue101 ? bridge->options.class2_queue101 : queue_size);
         if (!bridge->slave101) return false;
         CS101_Slave_setLinkLayerAddress(bridge->slave101, bridge->options.link_address101);
         CS101_Slave_setLinkLayerAddressOtherStation(bridge->slave101, bridge->options.link_address101);
@@ -666,7 +875,7 @@ void iec60870_bridge_poll(Iec60870Bridge* bridge)
 {
     if (!bridge) return;
     uint64_t now_ms = monotonic_ms();
-    if (now_ms - bridge->last_poll_ms < 200) return;
+    if (now_ms - bridge->last_poll_ms < (uint64_t)bridge->options.scan_interval_ms) return;
     bridge->last_poll_ms = now_ms;
     for (size_t i = 0; i < bridge->count; ++i) {
         IecPoint* point = &bridge->points[i];
@@ -681,6 +890,9 @@ void iec60870_bridge_poll(Iec60870Bridge* bridge)
              monotonic_ms() >= point->pending_deadline_ms)) {
             bool success = point->seen && point->last_value != value &&
                            value == point->pending_target && !(quality & IEC60870_QUALITY_INVALID);
+            fprintf(stderr, "IEC 60870: command CA=%d IOA=%d %s; sending %s ACT_TERM\n",
+                    point->ca, point->ioa, success ? "readback confirmed" : "feedback timeout",
+                    success ? "positive" : "negative");
             if (!success) CS101_ASDU_setNegative(point->pending_request, true);
             IMasterConnection_sendACT_TERM(point->pending_connection, point->pending_request);
             CS101_ASDU_destroy(point->pending_request);
@@ -696,13 +908,13 @@ void iec60870_bridge_poll(Iec60870Bridge* bridge)
         point->last_quality = quality;
         if (first) continue;
         if (changed && point->use104 && bridge->slave104) {
-            CS101_ASDU asdu = point_asdu(bridge, point, false, CS101_COT_SPONTANEOUS, 0);
+            CS101_ASDU asdu = point_asdu(bridge, point, false, CS101_COT_SPONTANEOUS, bridge->options.oa104);
             if (asdu) { CS104_Slave_enqueueASDU(bridge->slave104, asdu); CS101_ASDU_destroy(asdu); }
         }
         if (point->use101 && bridge->slave101) {
             if (CS101_Slave_isClass1QueueFull(bridge->slave101)) point->retry101 = true;
             else {
-                CS101_ASDU asdu = point_asdu(bridge, point, true, CS101_COT_SPONTANEOUS, 0);
+                CS101_ASDU asdu = point_asdu(bridge, point, true, CS101_COT_SPONTANEOUS, bridge->options.oa101);
                 if (asdu) { CS101_Slave_enqueueUserDataClass1(bridge->slave101, asdu); CS101_ASDU_destroy(asdu); point->retry101 = false; }
                 else point->retry101 = true;
             }

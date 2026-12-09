@@ -6,11 +6,13 @@
 #include "iec61850_common.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <netdb.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/select.h>
+#include <sys/socket.h>
 #include <termios.h>
 #include <time.h>
 #include <sys/time.h>
@@ -18,21 +20,11 @@
 
 #include "mms_value.h"
 
-#define MODBUS_POLL_INTERVAL_MS 1000
-#define MODBUS_RESPONSE_TIMEOUT_MS 500
-/* Time between TX end and next bus activity (Modbus RTU T3.5 ~= 0.3ms @115200) */
-#ifndef MODBUS_INTER_FRAME_DELAY_US
-#define MODBUS_INTER_FRAME_DELAY_US 10000 //1800
-#endif
-/* Extra hold after tcdrain before switching DIR to RX (0 = disabled) */
-#ifndef MODBUS_CONTROL_PULSE_MS
-#define MODBUS_CONTROL_PULSE_MS 5000
-#endif
-#define MODBUS_MAX_CONSECUTIVE_FAILURES 20
-
 typedef struct ModbusBridge {
     ServerCtx* ctx;
    int fd;
+    uint16_t transaction_id;
+    uint64_t next_connect_ms;
     pthread_t thread;
     bool thread_running;
     bool stop_requested;
@@ -55,30 +47,23 @@ static unsigned modbus_next_wakeup_us(ModbusBridge* bridge, unsigned default_sle
 #endif
 #define CTRL_LOG(...) do { if (CTRL_LOG_ENABLED) fprintf(stderr, __VA_ARGS__); } while (0)
 
-/* Enable detailed serial IO logging */
-#ifndef MODBUS_IO_LOG_ENABLED
-#define MODBUS_IO_LOG_ENABLED 1
-#endif
-/* Only log RX by default; set to 1 to also log TX */
-#ifndef MODBUS_LOG_TX_ENABLED
-#define MODBUS_LOG_TX_ENABLED 0
-#endif
-
+/* Frame logging: 0=off, 1=RX, 2=RX+TX. */
 static void modbus_log_frame(const char* dir, const uint8_t* buf, size_t len)
 {
-    if (!MODBUS_IO_LOG_ENABLED || !buf || !dir)
-        return;
+    if (!buf || !dir) return;
     struct timeval tv; gettimeofday(&tv, NULL);
     fprintf(stderr, "[%s %ld.%03ld]", dir, (long)tv.tv_sec, (long)(tv.tv_usec/1000));
-    for (size_t i = 0; i < len; ++i)
-        fprintf(stderr, " %02X", buf[i]);
+    for (size_t i = 0; i < len; ++i) fprintf(stderr, " %02X", buf[i]);
     fputc('\n', stderr);
 }
+#define LOG_TX(buf,len) do { if (bridge->ctx->modbus_cfg.log_frames >= 2) modbus_log_frame("TX", (buf), (len)); } while (0)
 
-#define LOG_TX(buf,len) do { if (MODBUS_IO_LOG_ENABLED && MODBUS_LOG_TX_ENABLED) modbus_log_frame("TX", (buf), (len)); } while (0)
-
-static bool write_all(int fd, const uint8_t* buf, size_t len);
+static bool write_all(int fd, const uint8_t* buf, size_t len, int timeout_ms);
 static bool read_exact(int fd, uint8_t* buf, size_t len, int timeout_ms);
+static bool modbus_tcp_exchange(ModbusBridge* bridge, uint8_t unit,
+                                const uint8_t* request, size_t request_len,
+                                uint8_t* response, size_t response_capacity,
+                                size_t* response_len);
 
 static DataObject* modbus_ensure_control_object(MapBinding* binding);
 static void modbus_debug_reference(ModelNode* node, char* buf, size_t len);
@@ -355,7 +340,9 @@ static unsigned calc_t35_us_for_baud(int baud)
 static unsigned modbus_interframe_delay_us(const ModbusBridge* bridge)
 {
     int baud = (bridge && bridge->ctx) ? bridge->ctx->modbus_cfg.baudrate : 9600;
-    return calc_t35_us_for_baud(baud);
+    unsigned t35 = calc_t35_us_for_baud(baud);
+    return bridge && bridge->ctx && bridge->ctx->modbus_cfg.interframe_us > t35 ?
+           bridge->ctx->modbus_cfg.interframe_us : t35;
 }
 
 static void modbus_debug_reference(ModelNode* node, char* buf, size_t len)
@@ -427,7 +414,7 @@ static bool modbus_schedule_pending_write(ModbusBridge* bridge,
         return false;
 
     bool scheduled = false;
-    uint64_t pulse_deadline_ms = modbus_now_ms() + MODBUS_CONTROL_PULSE_MS;
+    uint64_t pulse_deadline_ms = modbus_now_ms() + bridge->ctx->modbus_cfg.pulse_ms;
 
     pthread_mutex_lock(&bridge->pending_mutex);
     for (size_t i = 0; i < ctx->map_binding_count; ++i) {
@@ -492,7 +479,8 @@ static void modbus_update_binding_value(ServerCtx* ctx, MapBinding* binding, uin
 
 static bool modbus_write_coil(ModbusBridge* bridge, const MapBinding* binding, uint16_t value)
 {
-    if (!bridge || bridge->fd < 0 || !binding || !binding->row)
+    if (!bridge || !binding || !binding->row ||
+        (!bridge->ctx->modbus_cfg.tcp_enabled && bridge->fd < 0))
         return false;
 
     const MapRow* row = binding->row;
@@ -507,22 +495,31 @@ static bool modbus_write_coil(ModbusBridge* bridge, const MapBinding* binding, u
     uint16_t coilWord = value ? 0xFF00u : 0x0000u;
     adu[4] = (uint8_t)(coilWord >> 8);
     adu[5] = (uint8_t)(coilWord & 0xFF);
+    if (bridge->ctx->modbus_cfg.tcp_enabled) {
+        uint8_t response[8];
+        size_t response_len = 0;
+        if (!modbus_tcp_exchange(bridge, unit, adu + 1, 5,
+                                 response, sizeof(response), &response_len))
+            return false;
+        return response_len == 5 && memcmp(response, adu + 1, 5) == 0;
+    }
     uint16_t crc = modbus_crc16(adu, 6);
     adu[6] = (uint8_t)(crc & 0xFF);
     adu[7] = (uint8_t)((crc >> 8) & 0xFF);
 
     tcflush(bridge->fd, TCIOFLUSH);
     LOG_TX(adu, sizeof(adu));
-    if (!write_all(bridge->fd, adu, sizeof(adu)))
+    if (!write_all(bridge->fd, adu, sizeof(adu), bridge->ctx->modbus_cfg.timeout_ms)) {
         return false;
+    }
     /* Replace tcdrain + fixed hold with a computed UART TX time */
     usleep(modbus_tx_time_us(bridge->ctx, sizeof(adu)));
     usleep(modbus_interframe_delay_us(bridge));
 
     uint8_t resp[8];
-    if (!read_exact(bridge->fd, resp, sizeof(resp), MODBUS_RESPONSE_TIMEOUT_MS))
+    if (!read_exact(bridge->fd, resp, sizeof(resp), bridge->ctx->modbus_cfg.timeout_ms))
         return false;
-    modbus_log_frame("RX", resp, sizeof(resp));
+    if (bridge->ctx->modbus_cfg.log_frames) modbus_log_frame("RX", resp, sizeof(resp));
 
     if (resp[0] != unit || resp[1] != 0x05)
         return false;
@@ -539,7 +536,8 @@ static bool modbus_write_coil(ModbusBridge* bridge, const MapBinding* binding, u
 
 static bool modbus_write_single_register(ModbusBridge* bridge, const MapBinding* binding, uint16_t value)
 {
-    if (!bridge || bridge->fd < 0 || !binding || !binding->row)
+    if (!bridge || !binding || !binding->row ||
+        (!bridge->ctx->modbus_cfg.tcp_enabled && bridge->fd < 0))
         return false;
 
     const MapRow* row = binding->row;
@@ -553,22 +551,31 @@ static bool modbus_write_single_register(ModbusBridge* bridge, const MapBinding*
     adu[3] = (uint8_t)(address & 0xFF);
     adu[4] = (uint8_t)(value >> 8);
     adu[5] = (uint8_t)(value & 0xFF);
+    if (bridge->ctx->modbus_cfg.tcp_enabled) {
+        uint8_t response[8];
+        size_t response_len = 0;
+        if (!modbus_tcp_exchange(bridge, unit, adu + 1, 5,
+                                 response, sizeof(response), &response_len))
+            return false;
+        return response_len == 5 && memcmp(response, adu + 1, 5) == 0;
+    }
     uint16_t crc = modbus_crc16(adu, 6);
     adu[6] = (uint8_t)(crc & 0xFF);
     adu[7] = (uint8_t)((crc >> 8) & 0xFF);
 
     tcflush(bridge->fd, TCIOFLUSH);
     LOG_TX(adu, sizeof(adu));
-    if (!write_all(bridge->fd, adu, sizeof(adu)))
+    if (!write_all(bridge->fd, adu, sizeof(adu), bridge->ctx->modbus_cfg.timeout_ms)) {
         return false;
+    }
     /* Replace tcdrain + fixed hold with a computed UART TX time */
     usleep(modbus_tx_time_us(bridge->ctx, sizeof(adu)));
     usleep(modbus_interframe_delay_us(bridge));
 
     uint8_t resp[8];
-    if (!read_exact(bridge->fd, resp, sizeof(resp), MODBUS_RESPONSE_TIMEOUT_MS))
+    if (!read_exact(bridge->fd, resp, sizeof(resp), bridge->ctx->modbus_cfg.timeout_ms))
         return false;
-    modbus_log_frame("RX", resp, sizeof(resp));
+    if (bridge->ctx->modbus_cfg.log_frames) modbus_log_frame("RX", resp, sizeof(resp));
 
     if (resp[0] != unit || resp[1] != 0x06)
         return false;
@@ -636,7 +643,7 @@ static void modbus_process_pending_writes(ModbusBridge* bridge)
             pthread_mutex_unlock(&bridge->pending_mutex);
 
             if (binding->pending_write_failures == 1 ||
-                binding->pending_write_failures == MODBUS_MAX_CONSECUTIVE_FAILURES) {
+                binding->pending_write_failures == bridge->ctx->modbus_cfg.max_failures) {
                 fprintf(stderr, "⚠️  Modbus: write failure for %s (count=%u)\n",
                         binding->row->iec_path, binding->pending_write_failures);
             }
@@ -644,7 +651,7 @@ static void modbus_process_pending_writes(ModbusBridge* bridge)
             pthread_mutex_lock(&bridge->pending_mutex);
             binding->pending_write_failures = 0;
             pthread_mutex_unlock(&bridge->pending_mutex);
-            usleep(MODBUS_INTER_FRAME_DELAY_US);
+            usleep(bridge->ctx->modbus_cfg.interframe_us);
         }
     }
 }
@@ -965,14 +972,14 @@ static bool wait_for_fd(int fd, int timeout_ms)
     return (ret > 0);
 }
 
-static bool write_all(int fd, const uint8_t* buf, size_t len)
+static bool write_all(int fd, const uint8_t* buf, size_t len, int timeout_ms)
 {
     size_t offset = 0;
     while (offset < len) {
         ssize_t written = write(fd, buf + offset, len - offset);
         if (written < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                if (!wait_for_fd(fd, MODBUS_RESPONSE_TIMEOUT_MS))
+                if (!wait_for_fd(fd, timeout_ms))
                     return false;
                 continue;
             }
@@ -1002,11 +1009,119 @@ static bool read_exact(int fd, uint8_t* buf, size_t len, int timeout_ms)
     return true;
 }
 
+static bool tcp_wait(int fd, bool writable, int timeout_ms)
+{
+    fd_set fds;
+    FD_ZERO(&fds);
+    FD_SET(fd, &fds);
+    struct timeval tv = { .tv_sec = timeout_ms / 1000, .tv_usec = (timeout_ms % 1000) * 1000 };
+    int rc;
+    do {
+        rc = select(fd + 1, writable ? NULL : &fds, writable ? &fds : NULL, NULL, &tv);
+    } while (rc < 0 && errno == EINTR);
+    return rc > 0;
+}
+
+static bool tcp_transfer(int fd, uint8_t* bytes, size_t len, bool sending, int timeout_ms)
+{
+    size_t done = 0;
+    while (done < len) {
+        if (!tcp_wait(fd, sending, timeout_ms)) return false;
+        ssize_t n = sending ? send(fd, bytes + done, len - done, MSG_NOSIGNAL)
+                            : recv(fd, bytes + done, len - done, 0);
+        if (n > 0) { done += (size_t)n; continue; }
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        return false;
+    }
+    return true;
+}
+
+static bool modbus_tcp_connect(ModbusBridge* bridge)
+{
+    if (bridge->fd >= 0) return true;
+    uint64_t now = modbus_now_ms();
+    if (now < bridge->next_connect_ms) return false;
+    bridge->next_connect_ms = now + bridge->ctx->modbus_cfg.reconnect_ms;
+
+    char port[8];
+    snprintf(port, sizeof(port), "%d", bridge->ctx->modbus_cfg.tcp_port);
+    struct addrinfo hints = { .ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM };
+    struct addrinfo* addresses = NULL;
+    if (getaddrinfo(bridge->ctx->modbus_cfg.tcp_host, port, &hints, &addresses) != 0)
+        return false;
+    for (struct addrinfo* ai = addresses; ai; ai = ai->ai_next) {
+        int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (fd < 0) continue;
+        int flags = fcntl(fd, F_GETFL, 0);
+        if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) { close(fd); continue; }
+        int rc = connect(fd, ai->ai_addr, ai->ai_addrlen);
+        if (rc < 0 && errno == EINPROGRESS && tcp_wait(fd, true, bridge->ctx->modbus_cfg.timeout_ms)) {
+            int error = 0;
+            socklen_t length = sizeof(error);
+            rc = getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0 && error == 0 ? 0 : -1;
+        }
+        if (rc == 0) { bridge->fd = fd; break; }
+        close(fd);
+    }
+    freeaddrinfo(addresses);
+    if (bridge->fd >= 0)
+        fprintf(stderr, "Modbus TCP: connected to %s:%d\n",
+                bridge->ctx->modbus_cfg.tcp_host, bridge->ctx->modbus_cfg.tcp_port);
+    return bridge->fd >= 0;
+}
+
+static bool modbus_tcp_exchange(ModbusBridge* bridge, uint8_t unit,
+                                const uint8_t* request, size_t request_len,
+                                uint8_t* response, size_t response_capacity,
+                                size_t* response_len)
+{
+    if (!modbus_tcp_connect(bridge) || !request || !response || !response_len ||
+        request_len < 1 || request_len > 253) return false;
+    uint16_t tid = ++bridge->transaction_id;
+    uint16_t length = (uint16_t)(request_len + 1);
+    uint8_t header[7] = { (uint8_t)(tid >> 8), (uint8_t)tid, 0, 0,
+                          (uint8_t)(length >> 8), (uint8_t)length, unit };
+    if (bridge->ctx->modbus_cfg.log_frames >= 2) {
+        uint8_t frame[264];
+        memcpy(frame, header, sizeof(header));
+        memcpy(frame + sizeof(header), request, request_len);
+        modbus_log_frame("TCP TX", frame, sizeof(header) + request_len);
+    }
+    uint8_t received[7];
+    bool ok = tcp_transfer(bridge->fd, header, sizeof(header), true, bridge->ctx->modbus_cfg.timeout_ms) &&
+              tcp_transfer(bridge->fd, (uint8_t*)request, request_len, true, bridge->ctx->modbus_cfg.timeout_ms) &&
+              tcp_transfer(bridge->fd, received, sizeof(received), false, bridge->ctx->modbus_cfg.timeout_ms);
+    size_t body_len = ok ? (size_t)(((unsigned)received[4] << 8) | received[5]) : 0;
+    ok = ok && received[0] == header[0] && received[1] == header[1] &&
+         received[2] == 0 && received[3] == 0 && received[6] == unit &&
+         body_len >= 2 && body_len <= response_capacity + 1;
+    if (ok) ok = tcp_transfer(bridge->fd, response, body_len - 1, false, bridge->ctx->modbus_cfg.timeout_ms);
+    if (ok && bridge->ctx->modbus_cfg.log_frames) {
+        uint8_t frame[264];
+        memcpy(frame, received, sizeof(received));
+        memcpy(frame + sizeof(received), response, body_len - 1);
+        modbus_log_frame("TCP RX", frame, sizeof(received) + body_len - 1);
+    }
+    if (ok && (response[0] & 0x80)) {
+        fprintf(stderr, "Modbus TCP: exception function=0x%02x code=%u\n",
+                response[0], body_len > 2 ? response[1] : 0);
+        ok = false;
+    }
+    if (ok) ok = response[0] == request[0];
+    if (ok) { *response_len = body_len - 1; return true; }
+    fprintf(stderr, "Modbus TCP: exchange failed; reconnecting\n");
+    close(bridge->fd);
+    bridge->fd = -1;
+    bridge->next_connect_ms = modbus_now_ms() + bridge->ctx->modbus_cfg.reconnect_ms;
+    return false;
+}
+
 static bool read_modbus_response(int fd, uint8_t expected_unit, uint8_t expected_func,
-                                 uint8_t* payload, size_t payload_capacity, size_t* payload_len)
+                                 uint8_t* payload, size_t payload_capacity, size_t* payload_len,
+                                 int timeout_ms, unsigned log_frames)
 {
     uint8_t header[3];
-    if (!read_exact(fd, header, sizeof(header), MODBUS_RESPONSE_TIMEOUT_MS))
+    if (!read_exact(fd, header, sizeof(header), timeout_ms))
         return false;
 
     if (header[0] != expected_unit) {
@@ -1016,10 +1131,10 @@ static bool read_modbus_response(int fd, uint8_t expected_unit, uint8_t expected
 
     if ((header[1] & 0x80) != 0) {
         uint8_t exception_code;
-        if (!read_exact(fd, &exception_code, 1, MODBUS_RESPONSE_TIMEOUT_MS))
+        if (!read_exact(fd, &exception_code, 1, timeout_ms))
             return false;
         uint8_t crc_buf[2];
-        if (!read_exact(fd, crc_buf, 2, MODBUS_RESPONSE_TIMEOUT_MS))
+        if (!read_exact(fd, crc_buf, 2, timeout_ms))
             return false;
         fprintf(stderr, "⚠️  Modbus: exception response func=0x%02X code=0x%02X\n", header[1], exception_code);
         return false;
@@ -1036,14 +1151,14 @@ static bool read_modbus_response(int fd, uint8_t expected_unit, uint8_t expected
         return false;
     }
 
-    if (!read_exact(fd, payload, byte_count, MODBUS_RESPONSE_TIMEOUT_MS))
+    if (!read_exact(fd, payload, byte_count, timeout_ms))
         return false;
 
     uint8_t crc_buf[2];
-    if (!read_exact(fd, crc_buf, 2, MODBUS_RESPONSE_TIMEOUT_MS))
+    if (!read_exact(fd, crc_buf, 2, timeout_ms))
         return false;
 
-    if (MODBUS_IO_LOG_ENABLED) {
+    if (log_frames) {
         uint8_t frame[3 + 256 + 2];
         size_t flen = 0;
         frame[flen++] = header[0];
@@ -1088,21 +1203,39 @@ static bool modbus_read_range(ModbusBridge* bridge, MbType mb_type, uint8_t unit
     adu[3] = (uint8_t)(start_addr & 0xFF);
     adu[4] = (uint8_t)(quantity >> 8);
     adu[5] = (uint8_t)(quantity & 0xFF);
+    if (bridge->ctx->modbus_cfg.tcp_enabled) {
+        uint8_t response[256];
+        size_t response_len = 0;
+        if (!modbus_tcp_exchange(bridge, unit, adu + 1, 5,
+                                 response, sizeof(response), &response_len) ||
+            response_len < 2 || response[1] != (uint8_t)((func <= 2) ?
+                ((quantity + 7u) / 8u) : (quantity * 2u)) ||
+            response_len != (size_t)response[1] + 2)
+            return false;
+        for (uint16_t i = 0; i < quantity; ++i) {
+            outValues[i] = func <= 2 ?
+                (uint16_t)((response[2 + i / 8u] >> (i % 8u)) & 1u) :
+                (uint16_t)((response[2 + i * 2u] << 8) | response[3 + i * 2u]);
+        }
+        return true;
+    }
     uint16_t crc = modbus_crc16(adu, 6);
     adu[6] = (uint8_t)(crc & 0xFF);
     adu[7] = (uint8_t)((crc >> 8) & 0xFF);
 
     tcflush(bridge->fd, TCIOFLUSH);
     LOG_TX(adu, sizeof(adu));
-    if (!write_all(bridge->fd, adu, sizeof(adu)))
+    if (!write_all(bridge->fd, adu, sizeof(adu), bridge->ctx->modbus_cfg.timeout_ms)) {
         return false;
+    }
     /* Replace tcdrain + fixed hold with a computed UART TX time */
     usleep(modbus_tx_time_us(bridge->ctx, sizeof(adu)));
     usleep(modbus_interframe_delay_us(bridge));
 
     uint8_t payload[256];
     size_t payload_len = 0;
-    if (!read_modbus_response(bridge->fd, unit, func, payload, sizeof(payload), &payload_len))
+    if (!read_modbus_response(bridge->fd, unit, func, payload, sizeof(payload), &payload_len,
+                              bridge->ctx->modbus_cfg.timeout_ms, bridge->ctx->modbus_cfg.log_frames))
         return false;
 
     if (func == 0x01 || func == 0x02) {
@@ -1194,11 +1327,12 @@ static void* modbus_thread_main(void* arg)
                 if (!success) {
                     current->consecutive_failures++;
                     if (current->consecutive_failures == 1 ||
-                        current->consecutive_failures == MODBUS_MAX_CONSECUTIVE_FAILURES) {
+                        current->consecutive_failures % bridge->ctx->modbus_cfg.max_failures == 0) {
                         fprintf(stderr, "⚠️  Modbus: read failure for %s (count=%u)\n",
                                 current->row->iec_path, current->consecutive_failures);
                     }
-                    if (current->consecutive_failures >= MODBUS_MAX_CONSECUTIVE_FAILURES) {
+                    if (!ctx->modbus_cfg.tcp_enabled &&
+                        current->consecutive_failures >= bridge->ctx->modbus_cfg.max_failures) {
                         current->disabled = true;
                         fprintf(stderr, "⚠️  Modbus: disabling mapping %s after repeated failures\n",
                                 current->row->iec_path);
@@ -1215,7 +1349,7 @@ static void* modbus_thread_main(void* arg)
             }
 
             free(values);
-            usleep(MODBUS_INTER_FRAME_DELAY_US);
+            usleep(bridge->ctx->modbus_cfg.interframe_us);
             i = group.end_index;
         }
 
@@ -1235,11 +1369,11 @@ int modbus_bridge_init(ServerCtx* ctx)
     }
 
     if (!ctx->modbus_cfg.enabled) {
-        fprintf(stdout, "Modbus bridge: serial port not configured; skipping\n");
+        fprintf(stdout, "Modbus bridge: transport not configured; skipping\n");
         return 0;
     }
 
-    if (!ctx->modbus_cfg.serial_path[0]) {
+    if (!ctx->modbus_cfg.tcp_enabled && !ctx->modbus_cfg.serial_path[0]) {
         fprintf(stderr, "⚠️  Modbus bridge enabled but serial path missing\n");
         return -1;
     }
@@ -1262,13 +1396,13 @@ int modbus_bridge_init(ServerCtx* ctx)
     }
 
     bridge->ctx = ctx;
-    bridge->poll_interval_ms = MODBUS_POLL_INTERVAL_MS;
-    bridge->fd = open_serial_port(ctx->modbus_cfg.serial_path,
+    bridge->poll_interval_ms = ctx->modbus_cfg.poll_ms;
+    bridge->fd = ctx->modbus_cfg.tcp_enabled ? -1 : open_serial_port(ctx->modbus_cfg.serial_path,
                                   ctx->modbus_cfg.baudrate,
                                   ctx->modbus_cfg.data_bits,
                                   ctx->modbus_cfg.stop_bits,
                                   ctx->modbus_cfg.parity);
-    if (bridge->fd < 0) {
+    if (bridge->fd < 0 && !ctx->modbus_cfg.tcp_enabled) {
         pthread_mutex_destroy(&bridge->pending_mutex);
         free(bridge);
         return -1;
@@ -1288,8 +1422,12 @@ int modbus_bridge_init(ServerCtx* ctx)
 
     bridge->thread_running = true;
 
-    fprintf(stdout, "Modbus bridge: started on %s @ %d baud\n",
-            ctx->modbus_cfg.serial_path, ctx->modbus_cfg.baudrate);
+    if (ctx->modbus_cfg.tcp_enabled)
+        fprintf(stdout, "Modbus TCP bridge: starting for %s:%d\n",
+                ctx->modbus_cfg.tcp_host, ctx->modbus_cfg.tcp_port);
+    else
+        fprintf(stdout, "Modbus bridge: started on %s @ %d baud\n",
+                ctx->modbus_cfg.serial_path, ctx->modbus_cfg.baudrate);
     return 0;
 }
 
