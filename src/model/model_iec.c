@@ -1215,6 +1215,29 @@ int resolve_mapping_bindings(ServerCtx* ctx)
 /* ---------- Server bootstrap and processing loop ---------- */
 
 
+int run_concentrator(ServerCtx* ctx, const Iec60870Options* options, bool validate)
+{
+    Iec60870Bridge* bridge = iec60870_bridge_create(ctx, options);
+    if (!bridge) return 6;
+    if (validate) {
+        iec60870_bridge_destroy(bridge);
+        fprintf(stderr, "Validation OK: MMS sources and IEC point mappings resolved\n");
+        return 0;
+    }
+    signal(SIGINT, request_server_stop);
+    signal(SIGTERM, request_server_stop);
+    if (!iec60870_bridge_start(bridge)) {
+        iec60870_bridge_destroy(bridge);
+        return 6;
+    }
+    while (!server_stop_requested) {
+        iec60870_bridge_poll(bridge);
+        usleep(20 * 1000);
+    }
+    iec60870_bridge_destroy(bridge);
+    return 0;
+}
+
 int start_server(ServerCtx* ctx, int tcp_port, const Iec60870Options* iec60870_options) {
     IedServerConfig server_config = IedServerConfig_create();
     if (!server_config) return -1;

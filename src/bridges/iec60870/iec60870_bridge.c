@@ -2,6 +2,7 @@
 #include "iec60870_bridge.h"
 #include "model/model_iec.h"
 #include "bridges/modbus/modbus_bridge.h"
+#include "bridges/mms/mms_source.h"
 
 #include <cs101_information_objects.h>
 #include <cs101_slave.h>
@@ -39,13 +40,14 @@ typedef struct {
     int status_type;
     int command_type;
     int source;
+    int remote_point;
     bool use101;
     bool use104;
     double scale;
     bool seen;
     double last_value;
     QualityDescriptor last_quality;
-    bool retry101;
+    bool retry101, retry104;
     IMasterConnection selected_connection;
     int selected_value;
     uint64_t selected_deadline_ms;
@@ -66,6 +68,9 @@ struct Iec60870Bridge {
     pthread_mutex_t pending_mutex;
     bool mutex_ready;
     uint64_t last_poll_ms;
+    int queue104_capacity;
+    MmsSite* mms;
+    size_t mms_routes[2][MAX_IEC_POINTS];
 };
 
 static uint64_t monotonic_ms(void)
@@ -138,6 +143,7 @@ static int source_id(const char* text)
 {
     if (!strcasecmp(text, "modbus")) return 1;
     if (!strcasecmp(text, "iec61850")) return 0;
+    if (!strcasecmp(text, "mms")) return 2;
     return -1;
 }
 
@@ -217,7 +223,7 @@ bool iec60870_load_fieldbus_map(const char* path, MapTable* table,
         if (!row.count || !row.columns[0][0] || row.columns[0][0] == '#') continue;
         if (!enabled(csv_get(&header, &row, "enabled"), true)) continue;
         int source = source_id(csv_get(&header, &row, "source"));
-        if (source == 0) continue;
+        if (source == 0 || source == 2) continue;
         if (source < 0 || !append_map_row(table, &header, &row, false) ||
             (csv_get(&header, &row, "iec_control_path")[0] &&
              !append_map_row(table, &header, &row, true))) {
@@ -293,9 +299,28 @@ static bool load_points(Iec60870Bridge* bridge, const char* path)
         }
         if (source == 1 && !bridge->ctx->modbus_cfg.enabled)
             continue;
+        int remote_point = -1;
+        unsigned outputs = 0;
+        if (source == 2) {
+            if (bridge->options.serial101 && enabled(csv_get(&header, &row, "iec101"), true))
+                outputs |= MMS_OUTPUT_101;
+            if (bridge->options.port104 && enabled(csv_get(&header, &row, "iec104"), true))
+                outputs |= MMS_OUTPUT_104;
+            if (!outputs) continue;
+            if (!bridge->mms || *control_path || atoi(csv_get(&header, &row, "command_type_id")) ||
+                atoi(csv_get(&header, &row, "status_type_id")) == M_ME_ND_1) {
+                fprintf(stderr, "IEC 60870: invalid read-only MMS mapping at row %u\n", line_number);
+                okay = false; break;
+            }
+        } else if (!bridge->ctx->server) {
+            fprintf(stderr, "IEC 60870: local model required at row %u\n", line_number);
+            okay = false; break;
+        }
         for (int profile = 101; profile <= 104; profile += 3) {
             bool use101 = profile == 101;
             bool use104 = profile == 104;
+            if (source == 2 && !(outputs & (use101 ? MMS_OUTPUT_101 : MMS_OUTPUT_104)))
+                continue;
             if (!enabled(csv_get(&header, &row, profile == 101 ? "iec101" : "iec104"), true))
                 continue;
             if (bridge->count >= MAX_IEC_POINTS) { okay = false; break; }
@@ -366,6 +391,24 @@ static bool load_points(Iec60870Bridge* bridge, const char* path)
             point->ca = ca; point->ioa = ioa; point->source = source;
             point->status_type = status_type; point->command_type = command_type;
             point->use101 = use101; point->use104 = use104; point->scale = scale;
+            point->remote_point = -1;
+            if (source == 2) {
+                MmsPointType type = base_status_type == M_SP_NA_1 ? MMS_POINT_BOOL :
+                    base_status_type == M_BO_NA_1 ? MMS_POINT_BITS :
+                    (base_status_type == M_DP_NA_1 || base_status_type == M_ST_NA_1 ||
+                     base_status_type == M_IT_NA_1) ? MMS_POINT_INTEGER : MMS_POINT_NUMBER;
+                if (remote_point < 0)
+                    remote_point = mms_site_add(bridge->mms, csv_get(&header, &row, "ied_alias"),
+                        csv_get(&header, &row, "remote_fc"), status_path, quality_path, timestamp_path,
+                        type, outputs);
+                if (remote_point < 0) {
+                    fprintf(stderr, "IEC 60870: invalid MMS source, reference or FC at row %u\n", line_number);
+                    okay = false; break;
+                }
+                point->remote_point = remote_point;
+                bridge->mms_routes[use101 ? 0 : 1][remote_point] = ++bridge->count;
+                continue;
+            }
             point->status = serverctx_resolve_attribute(bridge->ctx, point->status_path);
             if (!point->status) { fprintf(stderr, "IEC 60870: unresolved %s\n", point->status_path); okay = false; break; }
             MmsValue* initial = IedServer_getAttributeValue(bridge->ctx->server, point->status);
@@ -418,6 +461,14 @@ static bool load_points(Iec60870Bridge* bridge, const char* path)
 static bool read_point(Iec60870Bridge* bridge, IecPoint* point,
                        double* value, QualityDescriptor* quality, uint64_t* timestamp_ms)
 {
+    if (point->remote_point >= 0) {
+        MmsSample sample = {0};
+        bool available = mms_site_sample(bridge->mms, point->remote_point, &sample);
+        *value = sample.value;
+        *quality = sample.quality;
+        *timestamp_ms = sample.time_ms;
+        return available;
+    }
     bool okay = false;
     *quality = IEC60870_QUALITY_INVALID;
     *value = 0;
@@ -544,18 +595,13 @@ static InformationObject make_object(IecPoint* point, double value, QualityDescr
     }
 }
 
-static CS101_ASDU point_asdu(Iec60870Bridge* bridge, IecPoint* point, bool is101,
-                             CS101_CauseOfTransmission cot, int oa)
+static CS101_ASDU sample_asdu(Iec60870Bridge* bridge, IecPoint* point, bool is101,
+                              CS101_CauseOfTransmission cot, int oa,
+                              double value, QualityDescriptor quality, uint64_t timestamp_ms)
 {
     CS101_AppLayerParameters parameters = is101 ? CS101_Slave_getAppLayerParameters(bridge->slave101)
                                                : CS104_Slave_getAppLayerParameters(bridge->slave104);
     if (!parameters) return NULL;
-    double value;
-    QualityDescriptor quality;
-    uint64_t timestamp_ms;
-    bool value_available = read_point(bridge, point, &value, &quality, &timestamp_ms);
-    if (!value_available && status_base_type(point->status_type) == M_ME_ND_1)
-        return NULL; /* Type 21 has no quality bit to mark an unavailable value. */
     CS101_ASDU asdu = CS101_ASDU_create(parameters, false, cot, oa, point->ca, false, false);
     if (!asdu) return NULL;
     InformationObject object = make_object(point, value, quality, cot == CS101_COT_SPONTANEOUS, timestamp_ms);
@@ -566,6 +612,17 @@ static CS101_ASDU point_asdu(Iec60870Bridge* bridge, IecPoint* point, bool is101
     }
     InformationObject_destroy(object);
     return asdu;
+}
+
+static CS101_ASDU point_asdu(Iec60870Bridge* bridge, IecPoint* point, bool is101,
+                            CS101_CauseOfTransmission cot, int oa)
+{
+    double value;
+    QualityDescriptor quality;
+    uint64_t timestamp_ms;
+    bool available = read_point(bridge, point, &value, &quality, &timestamp_ms);
+    if (!available && status_base_type(point->status_type) == M_ME_ND_1) return NULL;
+    return sample_asdu(bridge, point, is101, cot, oa, value, quality, timestamp_ms);
 }
 
 static bool interrogation(void* parameter, IMasterConnection connection, CS101_ASDU request, uint8_t qoi)
@@ -772,7 +829,23 @@ Iec60870Bridge* iec60870_bridge_create(ServerCtx* ctx, const Iec60870Options* op
     bridge->options = *options;
     if (pthread_mutex_init(&bridge->pending_mutex, NULL) != 0) { free(bridge); return NULL; }
     bridge->mutex_ready = true;
+    if (options->mms_sources) {
+        if (options->redundancy_mode104) {
+            fprintf(stderr, "MMS sources require IEC 104 single redundancy-group mode\n");
+            iec60870_bridge_destroy(bridge);
+            return NULL;
+        }
+        bridge->mms = mms_site_create(options->mms_sources, map);
+        if (!bridge->mms) { iec60870_bridge_destroy(bridge); return NULL; }
+    }
     if (!load_points(bridge, map)) { iec60870_bridge_destroy(bridge); return NULL; }
+    bool remote = false;
+    for (size_t i = 0; i < bridge->count; ++i) remote |= bridge->points[i].remote_point >= 0;
+    if (bridge->mms && !remote) {
+        fprintf(stderr, "IEC 60870: no enabled MMS source rows for configured outputs\n");
+        iec60870_bridge_destroy(bridge);
+        return NULL;
+    }
     return bridge;
 }
 
@@ -782,8 +855,9 @@ bool iec60870_bridge_start(Iec60870Bridge* bridge)
     if (bridge->options.port104) {
         int queue_size = (int)bridge->count + 16;
         if (queue_size < 128) queue_size = 128;
+        bridge->queue104_capacity = bridge->options.low_queue104 ? bridge->options.low_queue104 : queue_size;
         bridge->slave104 = CS104_Slave_create(
-            bridge->options.low_queue104 ? bridge->options.low_queue104 : queue_size,
+            bridge->queue104_capacity,
             bridge->options.high_queue104 ? bridge->options.high_queue104 : queue_size);
         if (!bridge->slave104) return false;
         CS101_AppLayerParameters app104 = CS104_Slave_getAppLayerParameters(bridge->slave104);
@@ -855,17 +929,48 @@ bool iec60870_bridge_start(Iec60870Bridge* bridge)
         CS101_Slave_setASDUHandler(bridge->slave101, command_handler, bridge);
         CS101_Slave_start(bridge->slave101);
     }
-    return true;
+    return !bridge->mms || mms_site_start(bridge->mms);
+}
+
+static void flush_mms_events(Iec60870Bridge* bridge, bool is101)
+{
+    if (is101 ? !bridge->slave101 : !bridge->slave104) return;
+    unsigned output = is101 ? MMS_OUTPUT_101 : MMS_OUTPUT_104;
+    for (unsigned i = 0; i < 64; ++i) {
+        if (is101 ? CS101_Slave_isClass1QueueFull(bridge->slave101) :
+            CS104_Slave_getNumberOfQueueEntries(bridge->slave104, NULL) >= bridge->queue104_capacity)
+            break;
+        MmsEvent event;
+        if (!mms_site_next(bridge->mms, output, &event)) break;
+        if (event.point < 0 || event.point >= MAX_IEC_POINTS) break;
+        size_t route = bridge->mms_routes[is101 ? 0 : 1][event.point];
+        if (!route || route > bridge->count) break;
+        IecPoint* point = &bridge->points[route - 1];
+        CS101_ASDU asdu = sample_asdu(bridge, point, is101, CS101_COT_SPONTANEOUS,
+            is101 ? bridge->options.oa101 : bridge->options.oa104,
+            event.sample.value, event.sample.quality, event.sample.time_ms);
+        if (!asdu) break;
+        if (is101) CS101_Slave_enqueueUserDataClass1(bridge->slave101, asdu);
+        else CS104_Slave_enqueueASDU(bridge->slave104, asdu);
+        CS101_ASDU_destroy(asdu);
+        if (!mms_site_handoff(bridge->mms, event.id, output)) break;
+    }
 }
 
 void iec60870_bridge_poll(Iec60870Bridge* bridge)
 {
     if (!bridge) return;
+    if (bridge->mms) {
+        flush_mms_events(bridge, true);
+        flush_mms_events(bridge, false);
+        mms_site_tick(bridge->mms);
+    }
     uint64_t now_ms = monotonic_ms();
     if (now_ms - bridge->last_poll_ms < (uint64_t)bridge->options.scan_interval_ms) return;
     bridge->last_poll_ms = now_ms;
     for (size_t i = 0; i < bridge->count; ++i) {
         IecPoint* point = &bridge->points[i];
+        if (point->remote_point >= 0) continue;
         double value;
         QualityDescriptor quality;
         uint64_t timestamp_ms;
@@ -888,17 +993,22 @@ void iec60870_bridge_poll(Iec60870Bridge* bridge)
         }
         pthread_mutex_unlock(&bridge->pending_mutex);
         bool changed = !point->seen || point->last_value != value || point->last_quality != quality;
-        if (!changed && !point->retry101) continue;
+        if (!changed && !point->retry101 && !point->retry104) continue;
         bool first = !point->seen;
         point->seen = true;
         point->last_value = value;
         point->last_quality = quality;
         if (first) continue;
-        if (changed && point->use104 && bridge->slave104) {
-            CS101_ASDU asdu = point_asdu(bridge, point, false, CS101_COT_SPONTANEOUS, bridge->options.oa104);
-            if (asdu) { CS104_Slave_enqueueASDU(bridge->slave104, asdu); CS101_ASDU_destroy(asdu); }
+        if ((changed || point->retry104) && point->use104 && bridge->slave104) {
+            if (bridge->mms && CS104_Slave_getNumberOfQueueEntries(bridge->slave104, NULL) >= bridge->queue104_capacity)
+                point->retry104 = true;
+            else {
+                CS101_ASDU asdu = point_asdu(bridge, point, false, CS101_COT_SPONTANEOUS, bridge->options.oa104);
+                if (asdu) { CS104_Slave_enqueueASDU(bridge->slave104, asdu); CS101_ASDU_destroy(asdu); }
+                point->retry104 = false;
+            }
         }
-        if (point->use101 && bridge->slave101) {
+        if ((changed || point->retry101) && point->use101 && bridge->slave101) {
             if (CS101_Slave_isClass1QueueFull(bridge->slave101)) point->retry101 = true;
             else {
                 CS101_ASDU asdu = point_asdu(bridge, point, true, CS101_COT_SPONTANEOUS, bridge->options.oa101);
@@ -917,6 +1027,7 @@ void iec60870_bridge_destroy(Iec60870Bridge* bridge)
     if (bridge->slave104) { CS104_Slave_stop(bridge->slave104); CS104_Slave_destroy(bridge->slave104); }
     for (size_t i = 0; i < bridge->count; ++i)
         if (bridge->points[i].pending_request) CS101_ASDU_destroy(bridge->points[i].pending_request);
+    mms_site_destroy(bridge->mms);
     if (bridge->mutex_ready) pthread_mutex_destroy(&bridge->pending_mutex);
     free(bridge->points);
     free(bridge);

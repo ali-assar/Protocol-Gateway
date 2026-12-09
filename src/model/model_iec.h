@@ -75,6 +75,7 @@ typedef struct ServerCtx {
 } ServerCtx;
 
 int build_model_from_icd(ServerCtx* ctx);
+int run_concentrator(ServerCtx* ctx, const Iec60870Options* options, bool validate);
 int start_server(ServerCtx* ctx, int tcp_port, const Iec60870Options* iec60870_options);
 int resolve_mapping_bindings(ServerCtx* ctx);
 DataAttribute* serverctx_resolve_attribute(ServerCtx* ctx, const char* path);
