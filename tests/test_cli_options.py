@@ -11,7 +11,7 @@ command = [
 ]
 
 valid = subprocess.run(
-    command + ["--iec104-port", "0", "--iec101-parity", "E", "--spa-baud", "9600"],
+    command + ["--iec104-port", "0", "--iec101-parity", "E", "--modbus-baud", "9600"],
     check=True, capture_output=True, text=True, timeout=5,
 )
 assert "Validation OK" in valid.stderr + valid.stdout
@@ -21,9 +21,12 @@ for option, value in [
     ("--iec104-port", "2404junk"),
     ("--iec101-link-address", "9999999999999999999"),
     ("--iec101-parity", "Even"),
-    ("--spa-baud", "9600junk"),
-    ("--spa-data-bits", "7junk"),
-    ("--spa-stop-bits", "3"),
+    ("--modbus-baud", "9600junk"),
+    ("--modbus-data-bits", "7junk"),
+    ("--modbus-stop-bits", "3"),
+    ("--fieldbus", "spa"),
+    ("--map-spa", "legacy.csv"),
+    ("--spa-baud", "9600"),
 ]:
     result = subprocess.run(
         command + [option, value], capture_output=True, text=True, timeout=5,
@@ -31,4 +34,4 @@ for option, value in [
     assert result.returncode != 0, (option, value, result.stderr + result.stdout)
     assert "Validation OK" not in result.stderr + result.stdout
 
-print("Malformed IEC and SPA transport options rejected")
+print("Malformed IEC and Modbus options and removed options rejected")

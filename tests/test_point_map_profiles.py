@@ -32,4 +32,10 @@ with tempfile.TemporaryDirectory() as tmp:
         f'{path1},iec61850,3,65537,2,1234,1,1,1,1\n', False,
         ('--iec101-ioa-len', '2'))
 
+    retired = f'{path2},spa,4,1002,2,1235,1,1,1,1\n'
+    assert "unsupported source 'spa'" in check(first + retired, False)
+    active_modbus = ('--modbus-tcp', '127.0.0.1')
+    assert "invalid source or fieldbus columns" in check(first + retired, False, active_modbus)
+
+
 print('Independent IEC 101/104 CSV addresses and validation OK')

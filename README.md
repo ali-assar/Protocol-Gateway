@@ -1,6 +1,6 @@
 # Protocol Gateway
 
-Build an IEC 61850 model from an SCL file and connect it to Modbus RTU, Modbus TCP, or SPA. The gateway serves the shared model over MMS, can publish GOOSE, and can expose mapped points to IEC 60870-5-101 and IEC 60870-5-104 clients.
+Build an IEC 61850 model from an SCL file and connect it to Modbus RTU or Modbus TCP. The gateway serves the shared model over MMS, can publish GOOSE, and can expose mapped points to IEC 60870-5-101 and IEC 60870-5-104 clients.
 
 ```mermaid
 flowchart LR

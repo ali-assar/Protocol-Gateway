@@ -108,8 +108,6 @@ static bool modbus_control_object_uses_dpc(const ServerCtx* ctx, DataObject* con
         MapBinding* binding = &ctx->map_bindings[i];
         if (!binding->row)
             continue;
-        if (binding->row->backend != MAP_BACKEND_MODBUS)
-            continue;
         if (strcasecmp(binding->row->fc, "CO") != 0)
             continue;
         if (binding->row->cdc != CDC_DPC)
@@ -255,8 +253,6 @@ static bool modbus_build_read_group(ServerCtx* ctx, size_t start_index, ModbusRe
         return false;
 
     const MapRow* first_row = first->row;
-    if (first_row->backend != MAP_BACKEND_MODBUS)
-        return false;
 
     uint8_t unit = (first_row->mb_unit == 0) ? 1 : first_row->mb_unit;
     uint16_t max_quantity = modbus_max_read_quantity(first_row->mb_type);
@@ -270,8 +266,6 @@ static bool modbus_build_read_group(ServerCtx* ctx, size_t start_index, ModbusRe
             break;
 
         const MapRow* row = binding->row;
-        if (row->backend != MAP_BACKEND_MODBUS)
-            break;
         uint8_t row_unit = (row->mb_unit == 0) ? 1 : row->mb_unit;
         if (row->mb_type != first_row->mb_type || row_unit != unit)
             break;
@@ -420,8 +414,6 @@ static bool modbus_schedule_pending_write(ModbusBridge* bridge,
     for (size_t i = 0; i < ctx->map_binding_count; ++i) {
         MapBinding* binding = &ctx->map_bindings[i];
         if (!binding->row || !binding->attribute)
-            continue;
-        if (binding->row->backend != MAP_BACKEND_MODBUS)
             continue;
 
         if (strcasecmp(binding->row->fc, "CO") != 0)
@@ -600,7 +592,7 @@ static void modbus_process_pending_writes(ModbusBridge* bridge)
 
     for (size_t i = 0; i < ctx->map_binding_count; ++i) {
         MapBinding* binding = &ctx->map_bindings[i];
-        if (!binding->row || binding->row->backend != MAP_BACKEND_MODBUS)
+        if (!binding->row)
             continue;
 
         modbus_schedule_pulse_reset_if_due(bridge, binding, now_ms);
@@ -792,8 +784,6 @@ static void modbus_register_control_handlers(ModbusBridge* bridge, ServerCtx* ct
         MapBinding* binding = &ctx->map_bindings[i];
         if (!binding->row || !binding->attribute)
             continue;
-        if (binding->row->backend != MAP_BACKEND_MODBUS)
-            continue;
 
         if (strcasecmp(binding->row->fc, "CO") != 0)
             continue;
@@ -828,7 +818,7 @@ static void modbus_register_control_handlers(ModbusBridge* bridge, ServerCtx* ct
 
     for (size_t i = 0; i < ctx->map_binding_count; ++i) {
         MapBinding* binding = &ctx->map_bindings[i];
-        if (!binding->row || binding->row->backend != MAP_BACKEND_MODBUS ||
+        if (!binding->row ||
             strcasecmp(binding->row->fc, "CO") != 0)
             continue;
 

@@ -30,7 +30,7 @@ typedef struct {
     int command_timeout_ms, scan_interval_ms;
 } Iec60870Options;
 
-bool iec60870_load_fieldbus_map(const char* path, MapTable* table, MapBackend selected_backend,
+bool iec60870_load_fieldbus_map(const char* path, MapTable* table,
                                  char* error, size_t error_size);
 Iec60870Bridge* iec60870_bridge_create(struct ServerCtx* ctx,
                                         const Iec60870Options* options);

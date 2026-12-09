@@ -13,9 +13,8 @@ Select the target model with `--ied NAME` and `--ap NAME`. Use `--validate` to c
 | Local IEC 61850 model | Omit fieldbus options and use `source=iec61850` for mapped points | No relay required |
 | Modbus RTU | `--fieldbus modbus --serial /dev/ttyUSB0` | 115200 baud, 8N1 |
 | Modbus TCP | `--fieldbus modbus --modbus-tcp HOST --modbus-port 502` | TCP port 502 |
-| SPA serial | `--fieldbus spa --serial /dev/ttyUSB0` | 9600 baud, 7E1 |
 
-For RS-485, use an adapter with automatic direction control or a serial port configured for direction control by the operating system. Choose one fieldbus per process. If IEC 101 runs alongside an active RTU or SPA bridge, give it a separate serial device. For SPA, obtain the slave, channel, category and data number from the relay's documentation. For Modbus, positive CSV addresses are one-based.
+For RS-485, use an adapter with automatic direction control or a serial port configured for direction control by the operating system. If IEC 101 runs alongside Modbus RTU, give each protocol a separate serial device. For Modbus, positive CSV addresses are one-based.
 
 ## Map points
 
@@ -27,13 +26,12 @@ Start with the [synthetic example](examples/demo-points.csv) and pass it with `-
 | `iec101`, `iec104`, `status_type_id` | Enable each output and select the transmitted ASDU type |
 | `iec101_ca`, `iec101_ioa`, `iec104_ca`, `iec104_ioa` | Protocol-specific addresses. Legacy `common_address` and `ioa` remain valid fallbacks |
 | `modbus_type`, `modbus_address`, `modbus_device_id` | Modbus read binding for either transport |
-| `spa_slave_id`, `spa_channel`, `spa_category`, `spa_data_number` | SPA read binding |
-| `iec_control_path`, `command_type_id` | Optional write path and type. Supply the corresponding Modbus write binding or SPA command values |
+| `iec_control_path`, `command_type_id` | Optional write path and type. Supply the corresponding Modbus write binding |
 | `cdc`, `scale`, `iec_quality_path`, `iec_timestamp_path` | Optional type, conversion, quality and time attributes |
 
-Keep known addresses in the point map. SCL describes the IEC 61850 model and cannot establish the relay's Modbus or SPA addresses. Leave command columns blank for a read-only deployment. See the [IEC 101/104 guide](IEC60870.md) for type and feedback rules.
+Keep known addresses in the point map. SCL describes the IEC 61850 model and cannot establish the relay's Modbus addresses. Leave command columns blank for a read-only deployment. See the [IEC 101/104 guide](IEC60870.md) for type and feedback rules.
 
-Existing sites may continue using `--map` for the legacy Modbus map and `--map-spa` for the legacy SPA map. To add IEC 101/104 addresses to a legacy map, use `--iec60870-map` with that map. Use the unified and legacy options in separate configurations.
+Existing sites may continue using `--map` for the legacy Modbus map. To add IEC 101/104 addresses to a legacy map, use `--iec60870-map` with that map. Use the unified and legacy options in separate configurations.
 
 ## Publish GOOSE
 

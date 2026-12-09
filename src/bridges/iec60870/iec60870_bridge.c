@@ -2,7 +2,6 @@
 #include "iec60870_bridge.h"
 #include "model/model_iec.h"
 #include "bridges/modbus/modbus_bridge.h"
-#include "bridges/spa/spa_bridge.h"
 
 #include <cs101_information_objects.h>
 #include <cs101_slave.h>
@@ -138,7 +137,6 @@ static const char* profile_address(const CsvFields* header, const CsvFields* row
 static int source_id(const char* text)
 {
     if (!strcasecmp(text, "modbus")) return 1;
-    if (!strcasecmp(text, "spa")) return 2;
     if (!strcasecmp(text, "iec61850")) return 0;
     return -1;
 }
@@ -170,8 +168,6 @@ static bool append_map_row(MapTable* table, const CsvFields* header,
     if (!path[0]) return !command;
     MapRow map = {0};
     if (map_row_set_path(&map, path) != 0) return false;
-    int source = source_id(csv_get(header, row, "source"));
-    map.backend = source == 2 ? MAP_BACKEND_SPA : MAP_BACKEND_MODBUS;
     snprintf(map.fc, sizeof(map.fc), "%s", command ? "CO" : "ST");
     map.cdc = cdc_id(csv_get(header, row, "cdc"));
     if (map.cdc == CDC_UNKNOWN)
@@ -182,23 +178,12 @@ static bool append_map_row(MapTable* table, const CsvFields* header,
                               status_base_type(atoi(csv_get(header, row, "status_type_id"))) == M_ME_NC_1 ||
                               status_base_type(atoi(csv_get(header, row, "status_type_id"))) == M_ME_ND_1) ? CDC_MV : CDC_SPS);
     map.enabled = 1;
-    if (source == 1) {
-        const char* type = csv_get(header, row, command ? "command_modbus_type" : "modbus_type");
-        const char* address = csv_get(header, row, command ? "command_modbus_address" : "modbus_address");
-        if (!*address) return false;
-        map.mb_type = mb_id(type);
-        map.mb_addr = (uint16_t)strtoul(address, NULL, 0);
-        map.mb_unit = (uint8_t)strtoul(csv_get(header, row, "modbus_device_id"), NULL, 0);
-    } else {
-        map.spa_slave_id = (uint8_t)strtoul(csv_get(header, row, "spa_slave_id"), NULL, 0);
-        snprintf(map.spa_channel, sizeof(map.spa_channel), "%s", csv_get(header, row, "spa_channel"));
-        snprintf(map.spa_category, sizeof(map.spa_category), "%s", csv_get(header, row, "spa_category"));
-        snprintf(map.spa_data_number, sizeof(map.spa_data_number), "%s", csv_get(header, row, "spa_data_number"));
-        snprintf(map.spa_cmd_open, sizeof(map.spa_cmd_open), "%s", csv_get(header, row, "spa_cmd_open"));
-        snprintf(map.spa_cmd_close, sizeof(map.spa_cmd_close), "%s", csv_get(header, row, "spa_cmd_close"));
-        if (!map.spa_slave_id || !map.spa_channel[0] || !map.spa_category[0] || !map.spa_data_number[0])
-            return false;
-    }
+    const char* type = csv_get(header, row, command ? "command_modbus_type" : "modbus_type");
+    const char* address = csv_get(header, row, command ? "command_modbus_address" : "modbus_address");
+    if (!*address) return false;
+    map.mb_type = mb_id(type);
+    map.mb_addr = (uint16_t)strtoul(address, NULL, 0);
+    map.mb_unit = (uint8_t)strtoul(csv_get(header, row, "modbus_device_id"), NULL, 0);
     MapRow* expanded = realloc(table->rows, (table->count + 1) * sizeof(*expanded));
     if (!expanded) return false;
     table->rows = expanded;
@@ -206,7 +191,7 @@ static bool append_map_row(MapTable* table, const CsvFields* header,
     return true;
 }
 
-bool iec60870_load_fieldbus_map(const char* path, MapTable* table, MapBackend selected_backend,
+bool iec60870_load_fieldbus_map(const char* path, MapTable* table,
                                  char* error, size_t error_size)
 {
     FILE* file = fopen(path, "r");
@@ -232,10 +217,9 @@ bool iec60870_load_fieldbus_map(const char* path, MapTable* table, MapBackend se
         if (!row.count || !row.columns[0][0] || row.columns[0][0] == '#') continue;
         if (!enabled(csv_get(&header, &row, "enabled"), true)) continue;
         int source = source_id(csv_get(&header, &row, "source"));
-        if (source > 0 && (source == 1 ? MAP_BACKEND_MODBUS : MAP_BACKEND_SPA) != selected_backend)
-            continue;
-        if (source < 0 || (source > 0 && !append_map_row(table, &header, &row, false)) ||
-            (source > 0 && csv_get(&header, &row, "iec_control_path")[0] &&
+        if (source == 0) continue;
+        if (source < 0 || !append_map_row(table, &header, &row, false) ||
+            (csv_get(&header, &row, "iec_control_path")[0] &&
              !append_map_row(table, &header, &row, true))) {
             snprintf(error, error_size, "invalid source or fieldbus columns at line %u", line_number);
             okay = false; break;
@@ -301,8 +285,13 @@ static bool load_points(Iec60870Bridge* bridge, const char* path)
         int source = source_id(source_text);
         if (!*source_text && bridge->options.address_map)
             source = bridge->ctx->mapping_loaded ?
-                (bridge->ctx->fieldbus == FIELD_BUS_SPA ? 2 : 1) : 0;
-        if (source > 0 && !(source == 1 ? bridge->ctx->modbus_cfg.enabled : bridge->ctx->spa_cfg.enabled))
+                1 : 0;
+        if (source < 0) {
+            fprintf(stderr, "IEC 60870: unsupported source '%s' at row %u\n", source_text, line_number);
+            okay = false;
+            break;
+        }
+        if (source == 1 && !bridge->ctx->modbus_cfg.enabled)
             continue;
         for (int profile = 101; profile <= 104; profile += 3) {
             bool use101 = profile == 101;
@@ -345,7 +334,7 @@ static bool load_points(Iec60870Bridge* bridge, const char* path)
                 strlen(control_path) >= sizeof(((IecPoint*)0)->control_path) ||
                 strlen(quality_path) >= sizeof(((IecPoint*)0)->quality_path) ||
                 strlen(timestamp_path) >= sizeof(((IecPoint*)0)->timestamp_path) ||
-                source < 0 || ca < 1 || ca > 65535 || ioa < 1 || ioa > 16777215 ||
+                ca < 1 || ca > 65535 || ioa < 1 || ioa > 16777215 ||
                 !status_type_supported(status_type) || !isfinite(scale) || scale == 0 ||
                 ((base_status_type == M_ME_NA_1 || base_status_type == M_ME_ND_1) &&
                  (!*scale_text || scale <= 0)) ||
@@ -706,8 +695,7 @@ static bool command_handler(void* parameter, IMasterConnection connection, CS101
             point->selected_connection = NULL;
         if (!point->pending_request) {
             if (select) {
-                accepted = (point->source == 1 && bridge->ctx->modbus_bridge) ||
-                           (point->source == 2 && bridge->ctx->spa_bridge);
+                accepted = point->source == 1 && bridge->ctx->modbus_bridge;
                 if (accepted) {
                     point->selected_connection = connection;
                     point->selected_value = value;
@@ -719,7 +707,6 @@ static bool command_handler(void* parameter, IMasterConnection connection, CS101
                 if (clone && (!point->selected_connection ||
                               (point->selected_connection == connection && point->selected_value == value))) {
                     if (point->source == 1) accepted = modbus_bridge_command(bridge->ctx, point->control_path, value);
-                    else if (point->source == 2) accepted = spa_bridge_command(bridge->ctx, point->control_path, value);
                     if (accepted) {
                         point->selected_connection = NULL;
                         point->pending_request = clone;
