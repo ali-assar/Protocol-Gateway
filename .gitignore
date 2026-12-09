@@ -22,3 +22,7 @@ __pycache__/
 *~
 *.swp
 .DS_Store
+
+# Local captures and retired engineering notes
+/commdata.txt
+/.local/
