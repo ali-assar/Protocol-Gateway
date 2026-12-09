@@ -300,7 +300,7 @@ static bool modbus_build_read_group(ServerCtx* ctx, size_t start_index, ModbusRe
 
 /* Approximate time (in microseconds) to transmit N bytes on UART
  * using current serial parameters (start + data + parity + stop bits).
- * Estimated from the configured baud rate and framing. */
+ * Used instead of tcdrain to avoid holding RS485 DIR high for too long. */
 static unsigned modbus_tx_time_us(const ServerCtx* ctx, size_t nbytes)
 {
     if (!ctx || ctx->modbus_cfg.baudrate <= 0)
@@ -512,7 +512,7 @@ static bool modbus_write_coil(ModbusBridge* bridge, const MapBinding* binding, u
     if (!write_all(bridge->fd, adu, sizeof(adu), bridge->ctx->modbus_cfg.timeout_ms)) {
         return false;
     }
-    /* Replace tcdrain + fixed hold with a computed UART TX time */
+    /* Allow the queued bytes to leave the UART before the interframe delay. */
     usleep(modbus_tx_time_us(bridge->ctx, sizeof(adu)));
     usleep(modbus_interframe_delay_us(bridge));
 
@@ -568,7 +568,7 @@ static bool modbus_write_single_register(ModbusBridge* bridge, const MapBinding*
     if (!write_all(bridge->fd, adu, sizeof(adu), bridge->ctx->modbus_cfg.timeout_ms)) {
         return false;
     }
-    /* Replace tcdrain + fixed hold with a computed UART TX time */
+    /* Allow the queued bytes to leave the UART before the interframe delay. */
     usleep(modbus_tx_time_us(bridge->ctx, sizeof(adu)));
     usleep(modbus_interframe_delay_us(bridge));
 
@@ -1228,7 +1228,7 @@ static bool modbus_read_range(ModbusBridge* bridge, MbType mb_type, uint8_t unit
     if (!write_all(bridge->fd, adu, sizeof(adu), bridge->ctx->modbus_cfg.timeout_ms)) {
         return false;
     }
-    /* Replace tcdrain + fixed hold with a computed UART TX time */
+    /* Allow the queued bytes to leave the UART before the interframe delay. */
     usleep(modbus_tx_time_us(bridge->ctx, sizeof(adu)));
     usleep(modbus_interframe_delay_us(bridge));
 

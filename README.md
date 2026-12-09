@@ -1,4 +1,4 @@
-# Dynamic industrial protocol gateway
+# Protocol Gateway
 
 Build an IEC 61850 model from an SCL file and connect it to Modbus RTU, Modbus TCP, or SPA. The gateway serves the shared model over MMS, can publish GOOSE, and can expose mapped points to IEC 60870-5-101 and IEC 60870-5-104 clients.
 
@@ -11,6 +11,8 @@ flowchart LR
     Gateway --> GOOSE["GOOSE subscribers"]
     Gateway <--> IEC["IEC 101 / 104 clients"]
 ```
+
+The gateway builds natively on Linux. Serial links use USB adapters or serial drivers that handle RS-485 direction.
 
 ## Quick start
 

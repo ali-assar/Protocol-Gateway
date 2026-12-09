@@ -6,3 +6,4 @@
 - Run `make check` from a fresh recursive clone. Record compilers, SDK versions and the two submodule commit IDs. Check upstream [libIEC61850 advisories](https://github.com/mz-automation/libiec61850/security/advisories) and [lib60870 advisories](https://github.com/mz-automation/lib60870/security/advisories) for the exact pins before tagging.
 - Add a maintainer contact for private security reports. Run the gateway on trusted control networks and restrict access to its network listeners.
 - If distributing binaries, provide the matching source and notices as described in the licensing guide.
+- Complete the [commissioning checks](VALIDATION.md) on any Linux systems or serial adapters you plan to support.
