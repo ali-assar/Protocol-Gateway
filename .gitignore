@@ -1,24 +1,24 @@
-# Build outputs and logs
-iec61850_csv_server
+# Generated outputs
+/build/
+/iec61850_csv_server*
+/goose_observer
 *.o
 *.a
 *.so
+*.so.*
 *.log
-/build/
-server.log
-dyn.log
+__pycache__/
+*.py[cod]
 
-# Data/config and artifacts not intended for VCS
-*.cid
-*.csv
-*.xlsx
+# Site configuration and private engineering data
+/config.json
+/*.cid
+/*.csv
+/*.xlsx
 *:Zone.Identifier
-config.json
 
-# Tools and docs (kept local)
-tools/
-
-# Editors/OS junk
+# Editor state
+.vscode/
 *~
 *.swp
 .DS_Store
