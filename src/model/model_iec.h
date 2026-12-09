@@ -33,14 +33,6 @@ typedef struct MapBinding {
 } MapBinding;
 
 struct ModbusBridge;
-struct SpaBridge;
-
-typedef enum {
-    FIELD_BUS_NONE = 0,
-    FIELD_BUS_MODBUS,
-    FIELD_BUS_SPA,
-} FieldBus;
-
 typedef struct ServerCtx {
     IedModel* model;
     IedServer server;
@@ -69,19 +61,6 @@ typedef struct ServerCtx {
     } modbus_cfg;
     struct ModbusBridge* modbus_bridge;
 
-    FieldBus fieldbus;
-    struct {
-        char serial_path[128];
-        int baudrate;
-        int data_bits;
-        int stop_bits;
-        char parity;
-        unsigned poll_ms, timeout_ms, interframe_us, pulse_ms, max_failures;
-        unsigned log_frames;
-        bool enabled;
-    } spa_cfg;
-    struct SpaBridge* spa_bridge;
-
     char mms_bind[64];
     int mms_max_clients;
     int mms_brcb_buffer_bytes;
@@ -102,4 +81,3 @@ DataAttribute* serverctx_resolve_attribute(ServerCtx* ctx, const char* path);
 void dump_model(IedModel* model); // optional debug helper
 
 void fieldbus_binding_apply_uint16(ServerCtx* ctx, MapBinding* binding, uint16_t rawValue);
-void fieldbus_binding_apply_ascii_value(ServerCtx* ctx, MapBinding* binding, const char* text);

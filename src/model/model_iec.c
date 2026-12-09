@@ -10,7 +10,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <ctype.h>
 #include <strings.h>
 #include <stdbool.h>
 #include <signal.h>
@@ -25,7 +24,6 @@
 #include "iec61850_model.h"
 #include "mms_value.h"
 #include "bridges/modbus/modbus_bridge.h"
-#include "bridges/spa/spa_bridge.h"
 #include "bridges/iec60870/iec60870_bridge.h"
 
 static volatile sig_atomic_t server_stop_requested = 0;
@@ -1048,81 +1046,6 @@ void fieldbus_binding_apply_uint16(ServerCtx* ctx, MapBinding* binding, uint16_t
     IedServer_unlockDataModel(ctx->server);
 }
 
-static void fb_trim_cpy(char* dst, size_t dstsz, const char* src)
-{
-    if (!dst || dstsz == 0)
-        return;
-    dst[0] = '\0';
-    if (!src)
-        return;
-    while (*src && isspace((unsigned char)*src))
-        src++;
-    size_t len = strlen(src);
-    while (len > 0 && isspace((unsigned char)src[len - 1]))
-        len--;
-    size_t n = len < dstsz - 1 ? len : dstsz - 1;
-    memcpy(dst, src, n);
-    dst[n] = '\0';
-}
-
-void fieldbus_binding_apply_ascii_value(ServerCtx* ctx, MapBinding* binding, const char* text)
-{
-    if (!ctx || !binding || !binding->row || !binding->attribute || !text)
-        return;
-
-    char tmp[64];
-    fb_trim_cpy(tmp, sizeof(tmp), text);
-    if (!tmp[0])
-        return;
-
-    MapRow* row = binding->row;
-    DataAttribute* da = binding->attribute;
-    DataAttributeType type = DataAttribute_getType(da);
-
-    /* Floating-point measurements from SPA ASCII */
-    if (type == IEC61850_FLOAT32 || type == IEC61850_FLOAT64) {
-        char* end = NULL;
-        double dv = strtod(tmp, &end);
-        if (end == tmp) {
-            fprintf(stderr, "⚠️  SPA: non-numeric text '%s' for %s\n", tmp, row->iec_path);
-            return;
-        }
-        IedServer_lockDataModel(ctx->server);
-        if (type == IEC61850_FLOAT32)
-            IedServer_updateFloatAttributeValue(ctx->server, da, (float)dv);
-        else {
-            MmsValue* mv = MmsValue_newDouble(dv);
-            if (mv) {
-                IedServer_updateAttributeValue(ctx->server, da, mv);
-                MmsValue_delete(mv);
-            }
-        }
-        IedServer_unlockDataModel(ctx->server);
-        return;
-    }
-
-    /* Integer / enum-style */
-    char* end = NULL;
-    long lv = strtol(tmp, &end, 0);
-    if (end == tmp) {
-        if (!strcasecmp(tmp, "true") || !strcasecmp(tmp, "on"))
-            lv = 1;
-        else if (!strcasecmp(tmp, "false") || !strcasecmp(tmp, "off"))
-            lv = 0;
-        else {
-            fprintf(stderr, "⚠️  SPA: cannot parse '%s' for %s\n", tmp, row->iec_path);
-            return;
-        }
-    }
-
-    if (lv < 0)
-        lv = 0;
-    if (lv > 65535)
-        lv = 65535;
-
-    fieldbus_binding_apply_uint16(ctx, binding, (uint16_t)lv);
-}
-
 static DataAttribute* resolve_attribute_for_row(ServerCtx* ctx, MapRow* row)
 {
     if (!ctx || !row)
@@ -1329,22 +1252,13 @@ int start_server(ServerCtx* ctx, int tcp_port, const Iec60870Options* iec60870_o
                 "GOOSE: interface set; GoCBs stay disabled until an MMS client enables them (GoEna)\n");
     }
 
-    if (ctx->fieldbus == FIELD_BUS_MODBUS && ctx->modbus_cfg.enabled) {
+    if (ctx->modbus_cfg.enabled) {
         if (modbus_bridge_init(ctx) != 0) {
             fprintf(stderr, "⚠️  Modbus bridge initialization failed; continuing without Modbus polling\n");
             ctx->modbus_cfg.enabled = false;
         }
         else if (ctx->modbus_bridge) {
             modbus_bridge_apply_control_models(ctx->modbus_bridge);
-        }
-    }
-    else if (ctx->fieldbus == FIELD_BUS_SPA && ctx->spa_cfg.enabled) {
-        if (spa_bridge_init(ctx) != 0) {
-            fprintf(stderr, "⚠️  SPA bridge initialization failed; continuing without SPA polling\n");
-            ctx->spa_cfg.enabled = false;
-        }
-        else if (ctx->spa_bridge) {
-            spa_bridge_apply_control_models(ctx->spa_bridge);
         }
     }
 
@@ -1355,7 +1269,6 @@ int start_server(ServerCtx* ctx, int tcp_port, const Iec60870Options* iec60870_o
             fprintf(stderr, "IEC 101/104 startup failed\n");
             iec60870_bridge_destroy(iec_bridge);
             modbus_bridge_shutdown(ctx);
-            spa_bridge_shutdown(ctx);
             IedServer_stopThreadless(ctx->server);
             IedServer_destroy(ctx->server);
             ctx->server = NULL;
@@ -1374,7 +1287,6 @@ int start_server(ServerCtx* ctx, int tcp_port, const Iec60870Options* iec60870_o
     }
     iec60870_bridge_destroy(iec_bridge);
     modbus_bridge_shutdown(ctx);
-    spa_bridge_shutdown(ctx);
     IedServer_stopThreadless(ctx->server);
     IedServer_destroy(ctx->server);
     ctx->server = NULL;

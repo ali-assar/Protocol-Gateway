@@ -85,10 +85,10 @@ def main():
                 "DemoIED/Demo/GGIO1.Ind1.stVal", "modbus", 1, 1002, 1,
                 1, 1, 1, "discrete_input", 1, 1
             ])
-            # A CSV may contain the other source's rows; they must not block this source.
+            # Disabled legacy rows are ignored.
             writer.writerow([
                 "DemoIED/Demo/GGIO1.Ind2.stVal", "spa", 1, 1003, 1,
-                1, 1, 1, "", "", ""
+                1, 1, 0, "", "", ""
             ])
 
         proc = subprocess.Popen([

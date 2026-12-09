@@ -93,9 +93,8 @@ static void print_usage(FILE* stream, const char* prog)
             "  -h, --help           Show this help\n"
             "  --ied NAME           Logical IED name filter\n"
             "  --ap ACCESSPOINT     Access point name\n"
-            "  --fieldbus modbus|spa   Field serial protocol (default: modbus). Only one active.\n"
+            "  --fieldbus modbus      Optional selector for existing Modbus commands\n"
             "  --map CSV            Modbus IEC memory map (with --fieldbus modbus)\n"
-            "  --map-spa CSV        SPA IEC memory map (with --fieldbus spa)\n"
             "  --point-map CSV      Unified fieldbus/IEC 61850/101/104 point map\n"
             "  --iec60870-map CSV   IEC 101/104 addresses for legacy fieldbus map\n"
             "  --iec104-port PORT   Enable IEC 104 server on PORT (usually 2404)\n"
@@ -108,7 +107,7 @@ static void print_usage(FILE* stream, const char* prog)
             "  --iec101-oa N, --iec101-max-asdu N, --iec101-ack-timeout-ms N, --iec101-repeat-timeout-ms N\n"
             "  --iec101-link-state-timeout-ms N, --iec101-class1-queue N, --iec101-class2-queue N\n"
             "  --iec101-no-single-char-ack\n"
-            "  --serial TTY         RS-485 serial device (used by the selected fieldbus)\n"
+            "  --serial TTY         Modbus RTU serial device\n"
             "  --modbus-tcp HOST    Use Modbus TCP instead of Modbus RTU\n"
             "  --modbus-port PORT   Modbus TCP port (default 502)\n"
             "  --modbus-baud N, --modbus-parity E|N|O, --modbus-data-bits 7|8, --modbus-stop-bits 1|2\n"
@@ -123,14 +122,6 @@ static void print_usage(FILE* stream, const char* prog)
             "  --mms-bind IPv4, --mms-max-clients N, --mms-brcb-buffer N, --mms-urcb-buffer N\n"
             "  --validate           Validate CID and maps without opening listeners or fieldbus\n"
             "  Modbus serial defaults: 115200 8N1\n"
-            "  SPA serial defaults:    9600 7E1 (override with --spa-baud / --spa-parity / ...)\n"
-            "  --spa-baud N\n"
-            "  --spa-parity E|N|O\n"
-            "  --spa-data-bits 7|8\n"
-            "  --spa-stop-bits 1|2\n"
-            "  --spa-poll-ms N, --spa-timeout-ms N, --spa-interframe-us N\n"
-            "  --spa-pulse-ms N, --spa-max-failures N\n"
-            "  --spa-log-frames 0|1|2\n"
             "  GOOSE (IEC 61850-8-1):\n"
             "  --goose-iface IFACE    Ethernet NIC for GOOSE frames (e.g. eth0); requires root/CAP_NET_RAW\n"
             "  --goose-wait-mms       Do not enable GoEna at startup; MMS client enables GoCBs\n"
@@ -163,24 +154,16 @@ int main(int argc, char** argv)
     const char* ied_name = NULL;
     const char* ap_name = NULL;
     const char* map_path = NULL;
-    const char* map_spa_path = NULL;
     const char* serial_path = NULL;
     const char* modbus_tcp_host = NULL;
     int modbus_tcp_port = 502;
     bool validate_only = false;
     const char* fieldbus_opt = "modbus";
-    int spa_baud = 9600;
-    int spa_data_bits = 7;
-    int spa_stop_bits = 1;
-    char spa_parity = 'E';
     int modbus_baud = 115200, modbus_data_bits = 8, modbus_stop_bits = 1;
     char modbus_parity = 'N';
     int modbus_poll_ms = 1000, modbus_timeout_ms = 500, modbus_reconnect_ms = 1000;
     int modbus_interframe_us = 10000, modbus_pulse_ms = 5000, modbus_max_failures = 20;
     int modbus_log_frames = 1;
-    int spa_poll_ms = 1000, spa_timeout_ms = 500, spa_interframe_us = 10000;
-    int spa_pulse_ms = 5000, spa_max_failures = 20;
-    int spa_log_frames = 0;
     const char* goose_iface_opt = NULL;
     int goose_wait_mms = 0;
     int goose_model_enable = 1;
@@ -226,14 +209,6 @@ int main(int argc, char** argv)
             map_path = argv[argi + 1];
             argi += 2;
         }
-        else if (strcmp(argv[argi], "--map-spa") == 0) {
-            if (argi + 1 >= argc) {
-                fprintf(stderr, "Missing value for --map-spa\n");
-                return 1;
-            }
-            map_spa_path = argv[argi + 1];
-            argi += 2;
-        }
         else if (strcmp(argv[argi], "--serial") == 0) {
             if (argi + 1 >= argc) {
                 fprintf(stderr, "Missing value for --serial\n");
@@ -276,7 +251,6 @@ int main(int argc, char** argv)
             else iec60870.serial101 = value;
         }
         else if (!strcmp(argv[argi], "--modbus-parity") ||
-                 !strcmp(argv[argi], "--spa-parity") ||
                  !strcmp(argv[argi], "--iec101-parity")) {
             const char* option = argv[argi++];
             if (argi >= argc || strlen(argv[argi]) != 1 || !strchr("ENO", argv[argi][0])) {
@@ -285,7 +259,6 @@ int main(int argc, char** argv)
             }
             char parity = argv[argi++][0];
             if (!strcmp(option, "--modbus-parity")) modbus_parity = parity;
-            else if (!strcmp(option, "--spa-parity")) spa_parity = parity;
             else iec60870.parity101 = parity;
         }
         else if (strcmp(argv[argi], "--iec101-balanced") == 0) {
@@ -324,8 +297,7 @@ int main(int argc, char** argv)
             fieldbus_opt = argv[argi + 1];
             argi += 2;
         }
-        else if (!strncmp(argv[argi], "--modbus-", 9) ||
-                 !strncmp(argv[argi], "--spa-", 6)) {
+        else if (!strncmp(argv[argi], "--modbus-", 9)) {
             const char* option = argv[argi++];
             struct { const char* name; int* target; } fields[] = {
                 {"--modbus-baud", &modbus_baud}, {"--modbus-data-bits", &modbus_data_bits},
@@ -338,14 +310,8 @@ int main(int argc, char** argv)
 
 
                 {"--modbus-log-frames", &modbus_log_frames},
-                {"--spa-baud", &spa_baud}, {"--spa-data-bits", &spa_data_bits},
-                {"--spa-stop-bits", &spa_stop_bits},
-                {"--spa-poll-ms", &spa_poll_ms}, {"--spa-timeout-ms", &spa_timeout_ms},
-                {"--spa-interframe-us", &spa_interframe_us},
-                {"--spa-pulse-ms", &spa_pulse_ms}, {"--spa-max-failures", &spa_max_failures},
 
 
-                {"--spa-log-frames", &spa_log_frames}
             };
             bool found = false;
             for (size_t i = 0; i < sizeof(fields)/sizeof(fields[0]); ++i)
@@ -379,21 +345,12 @@ int main(int argc, char** argv)
         }
     }
 
-    FieldBus fb;
-    if (!strcasecmp(fieldbus_opt, "modbus"))
-        fb = FIELD_BUS_MODBUS;
-    else if (!strcasecmp(fieldbus_opt, "spa"))
-        fb = FIELD_BUS_SPA;
-    else {
-        fprintf(stderr, "Invalid --fieldbus '%s' (use modbus or spa)\n", fieldbus_opt);
+    if (strcasecmp(fieldbus_opt, "modbus")) {
+        fprintf(stderr, "Invalid --fieldbus '%s' (use modbus)\n", fieldbus_opt);
         return 1;
     }
 
-    if (map_path && map_spa_path) {
-        fprintf(stderr, "Use either --map (Modbus) or --map-spa (SPA), not both.\n");
-        return 1;
-    }
-    if (iec60870.point_map && (map_path || map_spa_path || iec60870.address_map)) {
+    if (iec60870.point_map && (map_path || iec60870.address_map)) {
         fprintf(stderr, "--point-map cannot be combined with legacy map options\n");
         return 1;
     }
@@ -452,48 +409,26 @@ int main(int argc, char** argv)
             return 1;
         }
     }
-    if (modbus_tcp_host && (!*modbus_tcp_host || fb != FIELD_BUS_MODBUS || serial_path)) {
-        fprintf(stderr, "--modbus-tcp needs Modbus mode and cannot share --serial\n");
+    if (modbus_tcp_host && (!*modbus_tcp_host || serial_path)) {
+        fprintf(stderr, "--modbus-tcp cannot share --serial\n");
         return 1;
     }
     if (modbus_tcp_port != 502 && !modbus_tcp_host) {
         fprintf(stderr, "--modbus-port requires --modbus-tcp\n");
         return 1;
     }
-    if (!serial_baud_supported(modbus_baud) || !serial_baud_supported(spa_baud) ||
+    if (!serial_baud_supported(modbus_baud) ||
         !serial_baud_supported(iec60870.baud101) ||
         (modbus_data_bits != 7 && modbus_data_bits != 8) ||
         (modbus_stop_bits != 1 && modbus_stop_bits != 2) ||
-        (spa_data_bits != 7 && spa_data_bits != 8) ||
-        (spa_stop_bits != 1 && spa_stop_bits != 2) ||
         modbus_poll_ms < 10 || modbus_poll_ms > 60000 ||
         modbus_timeout_ms < 10 || modbus_timeout_ms > 60000 ||
         modbus_reconnect_ms < 10 || modbus_reconnect_ms > 60000 ||
         modbus_interframe_us < 100 || modbus_interframe_us > 1000000 ||
         modbus_pulse_ms < 10 || modbus_pulse_ms > 3600000 ||
         modbus_max_failures < 1 || modbus_max_failures > 10000 ||
-        modbus_log_frames > 2 ||
-        spa_poll_ms < 10 || spa_poll_ms > 60000 ||
-        spa_timeout_ms < 10 || spa_timeout_ms > 60000 ||
-        spa_interframe_us < 100 || spa_interframe_us > 1000000 ||
-        spa_pulse_ms < 10 || spa_pulse_ms > 3600000 ||
-        spa_max_failures < 1 || spa_max_failures > 10000 ||
-        spa_log_frames > 2) {
-        fprintf(stderr, "Invalid Modbus or SPA transport settings\n"); return 1;
-    }
-
-    if (fb == FIELD_BUS_MODBUS && map_spa_path) {
-        fprintf(stderr, "Modbus fieldbus selected; use --map for the Modbus CSV, not --map-spa.\n");
-        return 1;
-    }
-
-    if (fb == FIELD_BUS_SPA && map_path) {
-        fprintf(stderr, "SPA fieldbus selected; use --map-spa for the SPA CSV, not --map.\n");
-        return 1;
-    }
-
-    if (fb == FIELD_BUS_SPA && !map_spa_path && !iec60870.point_map) {
-        fprintf(stderr, "SPA fieldbus requires --map-spa <file> or --point-map <file>\n");
+        modbus_log_frames > 2) {
+        fprintf(stderr, "Invalid Modbus transport settings\n");
         return 1;
     }
 
@@ -516,7 +451,6 @@ int main(int argc, char** argv)
     ctx.mms_brcb_buffer_bytes = mms_brcb_bytes;
     ctx.mms_urcb_buffer_bytes = mms_urcb_bytes;
     if (mms_bind) snprintf(ctx.mms_bind, sizeof(ctx.mms_bind), "%s", mms_bind);
-    ctx.fieldbus = fb;
     ctx.goose_auto_enable = true;
     ctx.goose_model_enable = goose_model_enable;
     if (getenv("DYN_IO_NO_GOOSE_MODEL"))
@@ -534,28 +468,18 @@ int main(int argc, char** argv)
     if (iec60870.point_map && (serial_path || modbus_tcp_host)) {
         char errbuf[160] = {0};
         if (!iec60870_load_fieldbus_map(iec60870.point_map, &ctx.mapping,
-                                         fb == FIELD_BUS_SPA ? MAP_BACKEND_SPA : MAP_BACKEND_MODBUS,
-                                         errbuf, sizeof(errbuf))) {
+                                        errbuf, sizeof(errbuf))) {
             fprintf(stderr, "Failed to load point map: %s\n", errbuf);
             return 5;
         }
-        for (size_t i = 0; i < ctx.mapping.count; ++i) {
-            if ((fb == FIELD_BUS_MODBUS && ctx.mapping.rows[i].backend != MAP_BACKEND_MODBUS) ||
-                (fb == FIELD_BUS_SPA && ctx.mapping.rows[i].backend != MAP_BACKEND_SPA)) {
-                fprintf(stderr, "Point map fieldbus source conflicts with --fieldbus\n");
-                free_mapping(&ctx.mapping);
-                return 5;
-            }
-        }
         ctx.mapping_loaded = ctx.mapping.count > 0;
-        if ((serial_path || modbus_tcp_host) && !ctx.mapping_loaded) {
-            fprintf(stderr, "Point map has no enabled %s bindings. Add verified source addresses and enabled=1 rows before applying this source\n",
-                    fb == FIELD_BUS_SPA ? "SPA" : "Modbus");
+        if (!ctx.mapping_loaded) {
+            fprintf(stderr, "Point map has no enabled Modbus bindings\n");
             free_mapping(&ctx.mapping);
             return 5;
         }
     }
-    else if (fb == FIELD_BUS_MODBUS && map_path) {
+    else if (map_path) {
         char errbuf[128] = {0};
         if (!load_mapping_csv(map_path, &ctx.mapping, errbuf, sizeof(errbuf))) {
             fprintf(stderr, "❌ Failed to load mapping CSV '%s': %s\n", map_path,
@@ -566,18 +490,6 @@ int main(int argc, char** argv)
         ctx.mapping_loaded = true;
         snprintf(ctx.mapping_source, sizeof(ctx.mapping_source), "%s", map_path);
         printf("Loaded Modbus mapping CSV '%s' with %zu entries\n", map_path, ctx.mapping.count);
-    }
-    else if (fb == FIELD_BUS_SPA && map_spa_path) {
-        char errbuf[128] = {0};
-        if (!load_spa_mapping_csv(map_spa_path, &ctx.mapping, errbuf, sizeof(errbuf))) {
-            fprintf(stderr, "❌ Failed to load SPA mapping CSV '%s': %s\n", map_spa_path,
-                    errbuf[0] ? errbuf : "unknown error");
-            free_mapping(&ctx.mapping);
-            return 5;
-        }
-        ctx.mapping_loaded = true;
-        snprintf(ctx.mapping_source, sizeof(ctx.mapping_source), "%s", map_spa_path);
-        printf("Loaded SPA mapping CSV '%s' with %zu entries\n", map_spa_path, ctx.mapping.count);
     }
 
     if (ctx.mapping_loaded) {
@@ -611,26 +523,9 @@ int main(int argc, char** argv)
         ctx.modbus_cfg.enabled = true;
     }
 
-    ctx.spa_cfg.baudrate = spa_baud;
-    ctx.spa_cfg.data_bits = spa_data_bits;
-    ctx.spa_cfg.stop_bits = spa_stop_bits;
-    ctx.spa_cfg.parity = spa_parity;
-    ctx.spa_cfg.poll_ms = spa_poll_ms;
-    ctx.spa_cfg.timeout_ms = spa_timeout_ms;
-    ctx.spa_cfg.interframe_us = spa_interframe_us;
-    ctx.spa_cfg.pulse_ms = spa_pulse_ms;
-    ctx.spa_cfg.max_failures = spa_max_failures;
-    ctx.spa_cfg.log_frames = spa_log_frames;
-
     if (serial_path) {
-        if (fb == FIELD_BUS_MODBUS) {
-            snprintf(ctx.modbus_cfg.serial_path, sizeof(ctx.modbus_cfg.serial_path), "%s", serial_path);
-            ctx.modbus_cfg.enabled = true;
-        }
-        else {
-            snprintf(ctx.spa_cfg.serial_path, sizeof(ctx.spa_cfg.serial_path), "%s", serial_path);
-            ctx.spa_cfg.enabled = true;
-        }
+        snprintf(ctx.modbus_cfg.serial_path, sizeof(ctx.modbus_cfg.serial_path), "%s", serial_path);
+        ctx.modbus_cfg.enabled = true;
     }
 
     if (validate_only) {

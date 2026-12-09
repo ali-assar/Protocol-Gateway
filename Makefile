@@ -12,8 +12,7 @@ PYTHON ?= python3
 BIN := iec61850_csv_server
 SRC := src/app/main.c \
        src/config/mapping.c src/model/icd_parser.c src/model/model_iec.c \
-       src/bridges/iec60870/iec60870_bridge.c src/bridges/modbus/modbus_bridge.c \
-       src/bridges/spa/spa_bridge.c src/bridges/spa/spa_protocol.c
+       src/bridges/iec60870/iec60870_bridge.c src/bridges/modbus/modbus_bridge.c
 OBJ := $(SRC:src/%.c=$(OUT_DIR)/%.o)
 PROJECT_INCLUDES := -Isrc
 CHECKS := tests/test_cli_options.py tests/test_point_map_profiles.py tests/test_iec104_profile.py \
