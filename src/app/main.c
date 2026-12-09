@@ -13,6 +13,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <errno.h>
+#include <limits.h>
 #include <arpa/inet.h>
 
 #include "model/icd_parser.h"
@@ -27,7 +28,7 @@ static bool parse_int_option(const char* text, int* result)
     char* end = NULL;
     errno = 0;
     long value = strtol(text, &end, 10);
-    if (errno || end == text || *end || value < 0 || value > 2147483647L) return false;
+    if (errno || end == text || *end || value < 0 || value > INT_MAX) return false;
     *result = (int)value;
     return true;
 }
@@ -47,6 +48,11 @@ static bool ipv4_bind_valid(const char* bind)
 static bool set_iec_number(const char* option, const char* value, Iec60870Options* o)
 {
     struct { const char* name; int* field; } fields[] = {
+        {"--iec104-port", &o->port104},
+        {"--iec101-baud", &o->baud101},
+        {"--iec101-data-bits", &o->data_bits101},
+        {"--iec101-stop-bits", &o->stop_bits101},
+        {"--iec101-link-address", &o->link_address101},
         {"--iec101-cot-len", &o->cot_len101}, {"--iec101-ca-len", &o->ca_len101},
         {"--iec101-ioa-len", &o->ioa_len101}, {"--iec101-oa", &o->oa101},
         {"--iec101-max-asdu", &o->max_asdu101},
@@ -243,42 +249,44 @@ int main(int argc, char** argv)
         }
         else if (strcmp(argv[argi], "--modbus-port") == 0) {
             if (argi + 1 >= argc) { fprintf(stderr, "Missing value for --modbus-port\n"); return 1; }
-            char* end = NULL;
-            long port = strtol(argv[argi + 1], &end, 10);
-            if (!end || *end || port < 1 || port > 65535) {
-                fprintf(stderr, "Invalid --modbus-port\n"); return 1;
+            if (!parse_int_option(argv[argi + 1], &modbus_tcp_port) ||
+                modbus_tcp_port < 1 || modbus_tcp_port > 65535) {
+                fprintf(stderr, "Invalid --modbus-port\n");
+                return 1;
             }
-            modbus_tcp_port = (int)port;
             argi += 2;
         }
         else if (strcmp(argv[argi], "--validate") == 0) {
             validate_only = true;
             argi++;
         }
-        else if (strcmp(argv[argi], "--point-map") == 0 ||
-                 strcmp(argv[argi], "--iec60870-map") == 0 ||
-                 strcmp(argv[argi], "--iec104-port") == 0 ||
-                 strcmp(argv[argi], "--iec104-bind") == 0 ||
-                 strcmp(argv[argi], "--iec101-serial") == 0 ||
-                 strcmp(argv[argi], "--iec101-baud") == 0 ||
-                 strcmp(argv[argi], "--iec101-parity") == 0 ||
-                 strcmp(argv[argi], "--iec101-data-bits") == 0 ||
-                 strcmp(argv[argi], "--iec101-stop-bits") == 0 ||
-                 strcmp(argv[argi], "--iec101-link-address") == 0) {
-            if (argi + 1 >= argc) { fprintf(stderr, "Missing value for %s\n", argv[argi]); return 1; }
-            const char* option = argv[argi];
-            const char* value = argv[argi + 1];
+        else if (!strcmp(argv[argi], "--point-map") ||
+                 !strcmp(argv[argi], "--iec60870-map") ||
+                 !strcmp(argv[argi], "--iec104-bind") ||
+                 !strcmp(argv[argi], "--iec101-serial")) {
+            const char* option = argv[argi++];
+            if (argi >= argc) {
+                fprintf(stderr, "Missing value for %s\n", option);
+                return 1;
+            }
+            const char* value = argv[argi++];
             if (!strcmp(option, "--point-map")) iec60870.point_map = value;
             else if (!strcmp(option, "--iec60870-map")) iec60870.address_map = value;
-            else if (!strcmp(option, "--iec104-port")) iec60870.port104 = atoi(value);
             else if (!strcmp(option, "--iec104-bind")) iec60870.bind_address = value;
-            else if (!strcmp(option, "--iec101-serial")) iec60870.serial101 = value;
-            else if (!strcmp(option, "--iec101-baud")) iec60870.baud101 = atoi(value);
-            else if (!strcmp(option, "--iec101-parity")) iec60870.parity101 = value[0];
-            else if (!strcmp(option, "--iec101-data-bits")) iec60870.data_bits101 = atoi(value);
-            else if (!strcmp(option, "--iec101-stop-bits")) iec60870.stop_bits101 = atoi(value);
-            else if (!strcmp(option, "--iec101-link-address")) iec60870.link_address101 = atoi(value);
-            argi += 2;
+            else iec60870.serial101 = value;
+        }
+        else if (!strcmp(argv[argi], "--modbus-parity") ||
+                 !strcmp(argv[argi], "--spa-parity") ||
+                 !strcmp(argv[argi], "--iec101-parity")) {
+            const char* option = argv[argi++];
+            if (argi >= argc || strlen(argv[argi]) != 1 || !strchr("ENO", argv[argi][0])) {
+                fprintf(stderr, "%s requires E, N, or O\n", option);
+                return 1;
+            }
+            char parity = argv[argi++][0];
+            if (!strcmp(option, "--modbus-parity")) modbus_parity = parity;
+            else if (!strcmp(option, "--spa-parity")) spa_parity = parity;
+            else iec60870.parity101 = parity;
         }
         else if (strcmp(argv[argi], "--iec101-balanced") == 0) {
             iec60870.balanced101 = true;
@@ -316,14 +324,8 @@ int main(int argc, char** argv)
             fieldbus_opt = argv[argi + 1];
             argi += 2;
         }
-        else if (!strcmp(argv[argi], "--modbus-parity")) {
-            if (++argi >= argc || strlen(argv[argi]) != 1) return 1;
-            modbus_parity = argv[argi++][0];
-        }
         else if (!strncmp(argv[argi], "--modbus-", 9) ||
-                 (!strncmp(argv[argi], "--spa-", 6) &&
-                  strcmp(argv[argi], "--spa-baud") && strcmp(argv[argi], "--spa-parity") &&
-                  strcmp(argv[argi], "--spa-data-bits") && strcmp(argv[argi], "--spa-stop-bits"))) {
+                 !strncmp(argv[argi], "--spa-", 6)) {
             const char* option = argv[argi++];
             struct { const char* name; int* target; } fields[] = {
                 {"--modbus-baud", &modbus_baud}, {"--modbus-data-bits", &modbus_data_bits},
@@ -334,6 +336,8 @@ int main(int argc, char** argv)
                 {"--modbus-pulse-ms", &modbus_pulse_ms},
                 {"--modbus-max-failures", &modbus_max_failures},
                 {"--modbus-log-frames", &modbus_log_frames},
+                {"--spa-baud", &spa_baud}, {"--spa-data-bits", &spa_data_bits},
+                {"--spa-stop-bits", &spa_stop_bits},
                 {"--spa-poll-ms", &spa_poll_ms}, {"--spa-timeout-ms", &spa_timeout_ms},
                 {"--spa-interframe-us", &spa_interframe_us},
                 {"--spa-pulse-ms", &spa_pulse_ms}, {"--spa-max-failures", &spa_max_failures},
@@ -347,43 +351,6 @@ int main(int argc, char** argv)
                 }
             if (!found) { fprintf(stderr, "Invalid %s\n", option); return 1; }
             argi++;
-        }
-        else if (strcmp(argv[argi], "--spa-baud") == 0) {
-            if (argi + 1 >= argc) {
-                fprintf(stderr, "Missing value for --spa-baud\n");
-                return 1;
-            }
-            spa_baud = (int)strtol(argv[argi + 1], NULL, 10);
-            argi += 2;
-        }
-        else if (strcmp(argv[argi], "--spa-parity") == 0) {
-            if (argi + 1 >= argc) {
-                fprintf(stderr, "Missing value for --spa-parity\n");
-                return 1;
-            }
-            const char* p = argv[argi + 1];
-            if (!p[0] || p[1] != '\0') {
-                fprintf(stderr, "--spa-parity must be a single character E, N, or O\n");
-                return 1;
-            }
-            spa_parity = p[0];
-            argi += 2;
-        }
-        else if (strcmp(argv[argi], "--spa-data-bits") == 0) {
-            if (argi + 1 >= argc) {
-                fprintf(stderr, "Missing value for --spa-data-bits\n");
-                return 1;
-            }
-            spa_data_bits = (int)strtol(argv[argi + 1], NULL, 10);
-            argi += 2;
-        }
-        else if (strcmp(argv[argi], "--spa-stop-bits") == 0) {
-            if (argi + 1 >= argc) {
-                fprintf(stderr, "Missing value for --spa-stop-bits\n");
-                return 1;
-            }
-            spa_stop_bits = (int)strtol(argv[argi + 1], NULL, 10);
-            argi += 2;
         }
         else if (strcmp(argv[argi], "--goose-iface") == 0) {
             if (argi + 1 >= argc) {
@@ -429,8 +396,7 @@ int main(int argc, char** argv)
     if (iec60870.port104 < 0 || iec60870.port104 > 65535 ||
         iec60870.baud101 <= 0 || iec60870.link_address101 < 0 || iec60870.link_address101 > 65535 ||
         (iec60870.data_bits101 != 7 && iec60870.data_bits101 != 8) ||
-        (iec60870.stop_bits101 != 1 && iec60870.stop_bits101 != 2) ||
-        (iec60870.parity101 != 'N' && iec60870.parity101 != 'E' && iec60870.parity101 != 'O')) {
+        (iec60870.stop_bits101 != 1 && iec60870.stop_bits101 != 2)) {
         fprintf(stderr, "Invalid IEC 101/104 port or serial settings\n");
         return 1;
     }
@@ -494,7 +460,8 @@ int main(int argc, char** argv)
         !serial_baud_supported(iec60870.baud101) ||
         (modbus_data_bits != 7 && modbus_data_bits != 8) ||
         (modbus_stop_bits != 1 && modbus_stop_bits != 2) ||
-        (modbus_parity != 'N' && modbus_parity != 'E' && modbus_parity != 'O') ||
+        (spa_data_bits != 7 && spa_data_bits != 8) ||
+        (spa_stop_bits != 1 && spa_stop_bits != 2) ||
         modbus_poll_ms < 10 || modbus_poll_ms > 60000 ||
         modbus_timeout_ms < 10 || modbus_timeout_ms > 60000 ||
         modbus_reconnect_ms < 10 || modbus_reconnect_ms > 60000 ||
