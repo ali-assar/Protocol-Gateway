@@ -2,6 +2,8 @@
 
 Run `make check` on a Linux host. The tests use a synthetic SCL fixture, temporary CSVs and loopback sockets. They verify independent IEC 101/104 addresses, a nondefault IEC 104 frame profile, supported status encoders, rejection of controls on read-only maps, Modbus TCP reconnection, and the command-to-readback path with a simulator.
 
+The MMS concentrator test uses two loopback IEDs and checks report order, polling fallback, disconnect quality, IEC 101 over linked pseudoterminals, and replay from a journal after restart.
+
 For deployment commissioning, test the target image and final engineering files:
 
 1. Run `--validate` with the exact command line or use `dyn-io-run validate` with the target UCI settings.

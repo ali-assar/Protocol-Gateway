@@ -1,0 +1,19 @@
+{
+  "journal": "build/site-events.db",
+  "diagnostics": "build/site-health.json",
+  "ieds": [
+    {
+      "alias": "feeder-a",
+      "host": "192.0.2.21",
+      "port": 102,
+      "rcb": "FeederAProtection/LLN0.BR.ScadaEvents",
+      "poll_ms": 1000,
+      "timeout_ms": 1500
+    },
+    {
+      "alias": "feeder-b",
+      "host": "192.0.2.22",
+      "port": 102
+    }
+  ]
+}

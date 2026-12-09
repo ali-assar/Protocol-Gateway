@@ -18,7 +18,7 @@ For RS-485, use an adapter with automatic direction control or a serial port con
 
 ## Map points
 
-Start with the [synthetic example](examples/demo-points.csv) and pass it with `--point-map`. The CSV links named model attributes to fieldbus and IEC 101/104 addresses. Configure interfaces, baud rates and network endpoints through the CLI or UCI.
+Start with the [synthetic example](examples/demo-points.csv) and pass it with `--point-map`. The CSV links named model attributes to fieldbus and IEC 101/104 addresses. Configure interfaces, baud rates and network endpoints through the CLI. For remote IEC 61850 data, use the [site concentrator](CONCENTRATOR.md).
 
 | Columns | Purpose |
 | --- | --- |
