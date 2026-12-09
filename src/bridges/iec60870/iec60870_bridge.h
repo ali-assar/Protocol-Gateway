@@ -10,6 +10,7 @@ typedef struct Iec60870Bridge Iec60870Bridge;
 typedef struct {
     const char* point_map;
     const char* address_map;
+    const char* mms_sources;
     const char* bind_address;
     int port104;
     const char* serial101;

@@ -20,6 +20,7 @@
 #include "model/model_iec.h"
 #include "config/mapping.h"
 #include "bridges/iec60870/iec60870_bridge.h"
+#include "bridges/mms/mms_source.h"
 
 #define DEFAULT_PORT 102
 
@@ -89,7 +90,9 @@ static bool is_iec_number(const char* option)
 static void print_usage(FILE* stream, const char* prog)
 {
     fprintf(stream,
-            "Usage: %s <model.cid> [tcp_port] [options]\n"
+            "Usage: %s <model.cid|--concentrator> [tcp_port] [options]\n"
+            "       %s --mms-inventory JSON > draft-points.csv\n"
+            "  --mms-sources JSON   Configured IEC 61850 clients for remote point-map rows\n"
             "  -h, --help           Show this help\n"
             "  --ied NAME           Logical IED name filter\n"
             "  --ap ACCESSPOINT     Access point name\n"
@@ -126,7 +129,7 @@ static void print_usage(FILE* stream, const char* prog)
             "  --goose-iface IFACE    Ethernet NIC for GOOSE frames (e.g. eth0); requires root/CAP_NET_RAW\n"
             "  --goose-wait-mms       Do not enable GoEna at startup; MMS client enables GoCBs\n"
             "  --no-goose-model       Skip GSEControlBlock creation (workaround for large Siemens CIDs)\n",
-            prog);
+            prog, prog);
 }
 
 int main(int argc, char** argv)
@@ -140,7 +143,15 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    const char* cid_path = argv[1];
+    if (!strcmp(argv[1], "--mms-inventory")) {
+        if (argc != 3) {
+            fprintf(stderr, "--mms-inventory requires one site JSON file\n");
+            return 1;
+        }
+        return mms_site_inventory(argv[2]);
+    }
+    bool headless = !strcmp(argv[1], "--concentrator");
+    const char* cid_path = headless ? NULL : argv[1];
 
     int tcp_port = DEFAULT_PORT;
     int argi = 2;
@@ -234,6 +245,13 @@ int main(int argc, char** argv)
         else if (strcmp(argv[argi], "--validate") == 0) {
             validate_only = true;
             argi++;
+        }
+        else if (!strcmp(argv[argi], "--mms-sources")) {
+            if (++argi >= argc) {
+                fprintf(stderr, "Missing value for --mms-sources\n");
+                return 1;
+            }
+            iec60870.mms_sources = argv[argi++];
         }
         else if (!strcmp(argv[argi], "--point-map") ||
                  !strcmp(argv[argi], "--iec60870-map") ||
@@ -430,6 +448,25 @@ int main(int argc, char** argv)
         modbus_log_frames > 2) {
         fprintf(stderr, "Invalid Modbus transport settings\n");
         return 1;
+    }
+
+    if ((headless || iec60870.mms_sources) &&
+        (!iec60870.mms_sources || !iec60870.point_map ||
+         (!iec60870.port104 && !iec60870.serial101))) {
+        fprintf(stderr, "MMS concentrator needs --mms-sources, --point-map and an IEC 101/104 output\n");
+        return 1;
+    }
+    if (headless) {
+        if (argc > 2 && argv[2][0] != '-') {
+            fprintf(stderr, "Headless concentrator has no MMS listener port\n");
+            return 1;
+        }
+        if (serial_path || modbus_tcp_host || map_path || goose_iface_opt || mms_bind || ied_name || ap_name) {
+            fprintf(stderr, "Use a local SCL model for MMS serving, GOOSE, or Modbus inputs\n");
+            return 1;
+        }
+        ServerCtx context = {0};
+        return run_concentrator(&context, &iec60870, validate_only);
     }
 
     if (ied_name)

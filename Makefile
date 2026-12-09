@@ -12,12 +12,13 @@ PYTHON ?= python3
 BIN := iec61850_csv_server
 SRC := src/app/main.c \
        src/config/mapping.c src/model/icd_parser.c src/model/model_iec.c \
-       src/bridges/iec60870/iec60870_bridge.c src/bridges/modbus/modbus_bridge.c
+       src/bridges/iec60870/iec60870_bridge.c src/bridges/modbus/modbus_bridge.c \
+       src/bridges/mms/mms_source.c
 OBJ := $(SRC:src/%.c=$(OUT_DIR)/%.o)
 PROJECT_INCLUDES := -Isrc
 CHECKS := tests/test_cli_options.py tests/test_point_map_profiles.py tests/test_iec104_profile.py \
           tests/verify_iec60870_type_ids.py tests/test_modbus_tcp.py \
-          tests/test_modbus_tcp_command.py
+          tests/test_modbus_tcp_command.py tests/test_mms_site.py
 
 IEC61850_SOURCE := third_party/libiec61850
 IEC61850_REVISION := $(BUILD)/libiec61850.revision
@@ -38,7 +39,7 @@ iec61850_includes = -I"$(1)/include" -I"$(1)/include/libiec61850"
 IEC60870_INCLUDES := -I"$(IEC60870_SOURCE)/config" -I"$(IEC60870_SOURCE)/src/inc/api" \
                      -I"$(IEC60870_SOURCE)/src/hal/inc" -I"$(IEC60870_SOURCE)/src/common/inc"
 NATIVE_INCLUDES = $(PROJECT_INCLUDES) $(call iec61850_includes,$(IECSDK)) $(IEC60870_INCLUDES) $(shell pkg-config --cflags libxml-2.0)
-COMMON_LIBS := -ljansson -lxml2 -pthread -lz -lm
+COMMON_LIBS := -ljansson -lsqlite3 -lxml2 -pthread -lz -lm
 
 # Default to the pinned static library. External SDKs can provide their own link flags.
 ifeq ($(IECSDK),$(IECSDK_INSTALL_HOST))
@@ -52,7 +53,7 @@ endif
 all: native
 native: $(BIN)
 
-check: $(BIN)
+check: $(BIN) $(BUILD)/mms_site_fixture
 	@set -e; for test in $(CHECKS); do $(PYTHON) "$$test"; done
 
 libiec61850-host: $(IECSDK_INSTALL_HOST)/lib/libiec61850.a
@@ -93,6 +94,10 @@ $(IECSDK_INSTALL_HOST)/lib/libiec61850.a: $(IEC61850_REVISION) $(wildcard $(IEC6
 
 $(BIN): $(OBJ) $(HOST_SDK) $(IEC60870_HOST) Makefile
 	$(CC_NATIVE) $(CFLAGS) $(EXTRA_CFLAGS) $(OBJ) -o "$@" \
+		$(IEC61850_HOST_LIBS) "$(IEC60870_HOST)" $(COMMON_LIBS) $(EXTRA_LDFLAGS)
+
+$(BUILD)/mms_site_fixture: tests/fixtures/mms_site_fixture.c $(HOST_SDK) $(IEC60870_HOST) Makefile
+	$(CC_NATIVE) $(CFLAGS) $(EXTRA_CFLAGS) $(NATIVE_INCLUDES) "$<" -o "$@" \
 		$(IEC61850_HOST_LIBS) "$(IEC60870_HOST)" $(COMMON_LIBS) $(EXTRA_LDFLAGS)
 
 objs: $(OBJ)
