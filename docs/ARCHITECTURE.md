@@ -1,6 +1,12 @@
 # Architecture
 
-`main.c` parses configuration and controls startup. `icd_parser.c` reads SCL XML; `model_iec.c` constructs the runtime model. `mapping.c` loads engineering mappings. Bridge modules translate field values and commands against that model.
+| Directory | Responsibility |
+| --- | --- |
+| [`src/app`](../src/app) | Command line, validation, and server startup |
+| [`src/config`](../src/config) | Engineering mappings |
+| [`src/model`](../src/model) | SCL parser and runtime IEC 61850 model |
+| [`src/bridges`](../src/bridges) | Modbus, SPA, and IEC 101/104 adapters |
+| [`src/platform`](../src/platform) | Board-specific serial direction control |
 
 ```mermaid
 sequenceDiagram

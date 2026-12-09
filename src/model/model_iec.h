@@ -9,8 +9,8 @@
 
 #include "iec61850_server.h"
 #include "iec61850_model.h"
-#include "mapping.h"
-#include "iec60870_bridge.h"
+#include "config/mapping.h"
+#include "bridges/iec60870/iec60870_bridge.h"
 #include <pthread.h>
 
 typedef struct MapBinding {

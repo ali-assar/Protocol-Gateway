@@ -7,18 +7,21 @@ EXTRA_CFLAGS ?=
 EXTRA_LDFLAGS ?=
 
 BUILD := $(CURDIR)/build
-OUT_DIR ?= build
+OUT_DIR ?= build/host
 PYTHON ?= python3
 BIN := iec61850_csv_server
-SRC := main.c mapping.c model_iec.c icd_parser.c modbus_bridge.c spa_protocol.c \
-       spa_bridge.c iec60870_bridge.c
-HEADERS := $(wildcard *.h)
-OBJ := $(SRC:%.c=$(OUT_DIR)/%.o)
+SRC := src/app/main.c \
+       src/config/mapping.c src/model/icd_parser.c src/model/model_iec.c \
+       src/bridges/iec60870/iec60870_bridge.c src/bridges/modbus/modbus_bridge.c \
+       src/bridges/spa/spa_bridge.c src/bridges/spa/spa_protocol.c 
+OBJ := $(SRC:src/%.c=$(OUT_DIR)/%.o)
+PROJECT_INCLUDES := -Isrc
 CHECKS := tests/test_point_map_profiles.py tests/test_iec104_profile.py \
           tests/verify_iec60870_type_ids.py tests/test_modbus_tcp.py \
           tests/test_modbus_tcp_command.py
 
 IEC61850_SOURCE := third_party/libiec61850
+IEC61850_REVISION := $(BUILD)/libiec61850.revision
 IEC61850_BUILD := $(BUILD)/libiec61850-host
 IECSDK_INSTALL_HOST ?= $(BUILD)/iec61850-sdk
 IECSDK ?= $(IECSDK_INSTALL_HOST)
@@ -38,7 +41,7 @@ TARGET_LDFLAGS = $(if $(TARGET_LIB),-L"$(TARGET_LIB)")
 iec61850_includes = -I"$(1)/include" -I"$(1)/include/libiec61850"
 IEC60870_INCLUDES := -I"$(IEC60870_SOURCE)/config" -I"$(IEC60870_SOURCE)/src/inc/api" \
                      -I"$(IEC60870_SOURCE)/src/hal/inc" -I"$(IEC60870_SOURCE)/src/common/inc"
-NATIVE_INCLUDES = $(call iec61850_includes,$(IECSDK)) $(IEC60870_INCLUDES) $(shell pkg-config --cflags libxml-2.0)
+NATIVE_INCLUDES = $(PROJECT_INCLUDES) $(call iec61850_includes,$(IECSDK)) $(IEC60870_INCLUDES) $(shell pkg-config --cflags libxml-2.0)
 COMMON_LIBS := -ljansson -lxml2 -pthread -lz -lm
 
 # Default to the pinned static library. External SDKs can provide their own link flags.
@@ -58,6 +61,12 @@ check: $(BIN)
 	@set -e; for test in $(CHECKS); do $(PYTHON) "$$test"; done
 
 libiec61850-host: $(IECSDK_INSTALL_HOST)/lib/libiec61850.a
+
+$(IEC61850_REVISION): FORCE
+	@test -f "$(IEC61850_SOURCE)/CMakeLists.txt" || { echo 'Run git submodule update --init --recursive'; exit 1; }
+	@mkdir -p "$(@D)"
+	@git -C "$(IEC61850_SOURCE)" rev-parse HEAD > "$@.tmp"
+	@if cmp -s "$@.tmp" "$@"; then rm "$@.tmp"; else mv "$@.tmp" "$@"; fi
 
 # Track the checked-out revision independently of submodule directory mtimes.
 # Apply the gateway patch to a generated copy so the submodule stays clean.
@@ -80,7 +89,7 @@ $(IEC60870_HOST): $(IEC60870_STAMP) Makefile
 	+cmake --build "$(BUILD)/lib60870-host" --target lib60870
 
 
-$(IECSDK_INSTALL_HOST)/lib/libiec61850.a: $(wildcard $(IEC61850_SOURCE)/CMakeLists.txt) Makefile
+$(IECSDK_INSTALL_HOST)/lib/libiec61850.a: $(IEC61850_REVISION) $(wildcard $(IEC61850_SOURCE)/CMakeLists.txt) Makefile
 	@test -f "$(IEC61850_SOURCE)/CMakeLists.txt" || { echo 'Run git submodule update --init --recursive'; exit 1; }
 	cmake --fresh -S "$(IEC61850_SOURCE)" -B "$(IEC61850_BUILD)" \
 		-DCMAKE_C_COMPILER="$(CC_NATIVE)" -DCMAKE_INSTALL_PREFIX="$(IECSDK_INSTALL_HOST)" \
@@ -88,23 +97,27 @@ $(IECSDK_INSTALL_HOST)/lib/libiec61850.a: $(wildcard $(IEC61850_SOURCE)/CMakeLis
 	+cmake --build "$(IEC61850_BUILD)"
 	cmake --install "$(IEC61850_BUILD)"
 
-$(BIN): $(SRC) $(HEADERS) $(HOST_SDK) $(IEC60870_HOST) Makefile
-	$(CC_NATIVE) $(CFLAGS) $(EXTRA_CFLAGS) $(NATIVE_INCLUDES) $(SRC) -o "$@" \
+$(BIN): $(OBJ) $(HOST_SDK) $(IEC60870_HOST) Makefile
+	$(CC_NATIVE) $(CFLAGS) $(EXTRA_CFLAGS) $(OBJ) -o "$@" \
 		$(IEC61850_HOST_LIBS) "$(IEC60870_HOST)" $(COMMON_LIBS) $(EXTRA_LDFLAGS)
 
 
 
 
 
-objs: $(OBJ)
-objs-noxml: $(filter-out $(OUT_DIR)/icd_parser.o,$(OBJ))
 
-$(OUT_DIR)/%.o: %.c $(HEADERS) $(HOST_SDK) $(IEC60870_STAMP) Makefile
+objs: $(OBJ)
+objs-noxml: $(filter-out $(OUT_DIR)/model/icd_parser.o,$(OBJ))
+
+$(OUT_DIR)/%.o: src/%.c Makefile $(HOST_SDK) $(IEC60870_STAMP)
 	@mkdir -p "$(@D)"
-	$(CC_NATIVE) $(CFLAGS) $(EXTRA_CFLAGS) $(NATIVE_INCLUDES) -c "$<" -o "$@"
+	$(CC_NATIVE) $(CFLAGS) $(EXTRA_CFLAGS) $(NATIVE_INCLUDES) -pthread -MMD -MP -c "$<" -o "$@"
+
+
+-include $(OBJ:.o=.d)
 
 clean:
-	rm -f "$(BIN)"
+	rm -f "$(BIN)" $(OBJ) $(OBJ:.o=.d)
 	rm -rf "$(BUILD)"
 
 help:
