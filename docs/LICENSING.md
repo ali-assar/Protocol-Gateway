@@ -13,6 +13,6 @@ Before publishing under the GPL:
 
 1. Confirm who owns the gateway, local library modifications, and imported files. Obtain approval for the chosen license and add the unmodified GPLv3 text at the root plus an explicit copyright and license notice. Leave upstream notices intact.
 2. Keep the submodule revisions and local patch available, and identify the modified library sources and changes.
-3. For each binary release, provide GPL-compliant access to the matching Corresponding Source. Include the gateway, exact IEC sources, local changes, and scripts needed to build and install the released program. Review the licenses and notices for any additional material bundled with the package. Evaluate the GPLv3 Section 6 installation information requirement if distributing a covered User Product.
+3. For each binary release, provide GPL-compliant access to the matching Corresponding Source. Include the gateway, exact IEC sources, local changes, and scripts needed to build and install the released program. Review the licenses and notices for any additional material bundled with the package. The native build also links the system SQLite library for the MMS event journal. Evaluate the GPLv3 Section 6 installation information requirement if distributing a covered User Product.
 
 See [GPLv3 Sections 5 and 6](https://www.gnu.org/licenses/gpl-3.0.html#section5) for source and binary distribution conditions.

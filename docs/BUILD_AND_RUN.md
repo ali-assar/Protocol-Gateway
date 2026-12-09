@@ -2,7 +2,7 @@
 
 ## Linux host
 
-From the repository root, initialize the pinned library submodules and run `make native`. Use CMake 3.24 or newer. The host SDK and intermediate files are created under `build/`. The default executable links the IEC libraries statically and uses the system libxml2, Jansson and zlib. Run `make check` to build and test.
+From the repository root, initialize the pinned library submodules and run `make native`. Use CMake 3.24 or newer. The host SDK and intermediate files are created under `build/`. The default executable links the IEC libraries statically and uses the system libxml2, Jansson, SQLite and zlib. Run `make check` to build and test.
 
 `IECSDK=/path/to/sdk` selects an external libIEC61850 installation with matching headers and libraries. If it uses shared libraries, configure the runtime loader for that installation. `IEC61850_HOST_LIBS` can override its link flags. Set `CC_NATIVE` to select the host compiler. Run `make clean` before changing compilers or SDKs.
 

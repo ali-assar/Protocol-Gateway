@@ -1,6 +1,6 @@
 # Protocol Gateway
 
-Build an IEC 61850 model from an SCL file and connect it to Modbus RTU or Modbus TCP. The gateway serves the shared model over MMS, can publish GOOSE, and can expose mapped points to IEC 60870-5-101 and IEC 60870-5-104 clients.
+Build an IEC 61850 model from an SCL file and connect it to Modbus RTU or Modbus TCP. The gateway serves the shared model over MMS, can publish GOOSE, and can expose mapped points to IEC 60870-5-101 and IEC 60870-5-104 clients. The site concentrator also collects read-only telemetry from remote IEC 61850 IEDs.
 
 ```mermaid
 flowchart LR
@@ -19,7 +19,7 @@ The gateway builds natively on Linux. Serial links use USB adapters or serial dr
 On Debian or Ubuntu, install the build prerequisites and run the test suite:
 
 ```sh
-sudo apt install build-essential cmake git pkg-config libxml2-dev libjansson-dev zlib1g-dev python3
+sudo apt install build-essential cmake git pkg-config libxml2-dev libjansson-dev libsqlite3-dev zlib1g-dev python3
 git submodule update --init --recursive
 make -j4 check
 ```
@@ -39,6 +39,7 @@ Remove `--validate` and add `--mms-bind 127.0.0.1 --iec104-bind 127.0.0.1` for a
 - [Build and deploy](docs/BUILD_AND_RUN.md) on Linux.
 - [Configure and run the gateway](docs/USER_GUIDE.md), including point maps and transports.
 - [IEC 101/104 interoperability](docs/IEC60870.md), including supported types and command feedback.
+- [IEC 61850 site concentrator](docs/CONCENTRATOR.md) for MMS collection and IEC 101/104 forwarding.
 - [Architecture](docs/ARCHITECTURE.md) and [validation](docs/VALIDATION.md).
 - [Release checklist](docs/RELEASING.md).
 

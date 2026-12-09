@@ -1,0 +1,4 @@
+iec_status_path,source,ied_alias,remote_fc,iec_quality_path,iec_timestamp_path,iec101_ca,iec101_ioa,iec104_ca,iec104_ioa,status_type_id,iec101,iec104,enabled
+FeederAProtection/XCBR1.Pos.stVal,mms,feeder-a,ST,FeederAProtection/XCBR1.Pos.q,FeederAProtection/XCBR1.Pos.t,1,100,1,100,3,1,1,1
+FeederBMeasurement/MMXU1.Hz.mag.f,mms,feeder-b,MX,FeederBMeasurement/MMXU1.Hz.q,FeederBMeasurement/MMXU1.Hz.t,1,101,1,101,13,1,1,1
+@comm_lost,mms,feeder-a,,,,1,102,1,102,1,1,1,1
