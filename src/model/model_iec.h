@@ -23,7 +23,6 @@ typedef struct MapBinding {
     bool dpc_cache_valid;
     bool pending_write;
     uint16_t pending_value;
-    uint32_t pending_write_failures;
     bool pulse_active;
     uint16_t pulse_reset_value;
     uint64_t pulse_deadline_ms;

@@ -11,6 +11,7 @@ typedef struct {
     const char* point_map;
     const char* address_map;
     const char* mms_sources;
+    bool enable_mms_controls;
     const char* bind_address;
     int port104;
     const char* serial101;

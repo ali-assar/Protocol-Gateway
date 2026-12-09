@@ -26,9 +26,20 @@
 #define MAX_EVENTS 16384
 #define RECOVERY_TAIL 16384
 #define MAX_ENTRY_ID 64
+#define MAX_CONTROL_QUEUE 16
+
+typedef enum { COMMAND_IDLE, COMMAND_QUEUED, COMMAND_RUNNING, COMMAND_OK, COMMAND_FAILED } CommandState;
 
 typedef struct {
-    char value[160], quality[160], timestamp[160];
+    uint64_t ticket, deadline;
+    int target;
+    CommandState state;
+    bool abandoned;
+} Command;
+
+typedef struct {
+    char value[160], quality[160], timestamp[160], control[160];
+    Command command;
     FunctionalConstraint fc;
     MmsPointType type;
     unsigned outputs;
@@ -44,7 +55,7 @@ typedef struct {
     int port, poll_ms, timeout_ms;
     pthread_t thread;
     bool started, used, connected, reporting, resync, gap_open, needs_gi;
-    bool buffered, sequence_seen;
+    bool buffered, sequence_seen, allow_controls;
     uint16_t sequence, next_segment;
     uint32_t conf_rev;
     uint64_t last_report, gaps, reconnects, dropped;
@@ -56,7 +67,7 @@ struct MmsSite {
     RemotePoint points[MAX_POINTS];
     int count, ied_count, pending_events, journal_fd;
     char *journal, *diagnostics;
-    uint64_t signature, next_diagnostics;
+    uint64_t signature, next_diagnostics, next_ticket;
     sqlite3* db;
     pthread_mutex_t lock;
     bool mutex_ready;
@@ -156,6 +167,9 @@ MmsSite* mms_site_create(const char* config, const char* mapping)
             endpoint->poll_ms < 100 || endpoint->poll_ms > 60000 ||
             endpoint->timeout_ms < 100 || endpoint->timeout_ms > 10000)
             goto invalid;
+        json_t* controls = json_object_get(row, "allow_controls");
+        if (controls && !json_is_boolean(controls)) goto invalid;
+        endpoint->allow_controls = json_is_true(controls);
         for (size_t j = 0; j < i; ++j)
             if (!strcmp(site->ieds[j].alias, endpoint->alias) ||
                 (endpoint->rcb[0] && endpoint->port == site->ieds[j].port &&
@@ -196,6 +210,103 @@ int mms_site_add(MmsSite* site, const char* alias, const char* fc, const char* v
     point->current = invalid_sample();
     site->ieds[ied].used = true;
     return site->count++;
+}
+
+bool mms_site_configure_control(MmsSite* site, int index, const char* reference)
+{
+    if (!site || index < 0 || index >= site->count) return false;
+    RemotePoint* point = &site->points[index];
+    Endpoint* endpoint = &site->ieds[point->ied];
+    const char* slash = strchr(reference, '/');
+    if (!endpoint->allow_controls || point->alarm || !point->quality[0] || strlen(reference) >= 120 ||
+        point->fc != IEC61850_FC_ST || !slash || slash == reference ||
+        !strchr(slash + 1, '.') || strpbrk(reference, "$[]()") ||
+        strstr(reference, ".Oper") || strstr(reference, ".SBO") ||
+        strncmp(point->value, reference, (size_t)(slash - reference + 1)))
+        return false;
+    for (int i = 0; i < site->count; ++i) {
+        RemotePoint* other = &site->points[i];
+        Endpoint* peer = &site->ieds[other->ied];
+        if (i != index && peer->port == endpoint->port && !strcmp(peer->host, endpoint->host) &&
+            !strcmp(other->control, reference))
+            return false;
+    }
+    return copy_field(point->control, sizeof(point->control), reference, true);
+}
+
+static bool control_ready(MmsSite* site, int index)
+{
+    RemotePoint* point = &site->points[index];
+    Endpoint* endpoint = &site->ieds[point->ied];
+    return !atomic_load(&site->stop) && endpoint->connected && !endpoint->resync &&
+           point->control[0] && point->command.state == COMMAND_IDLE &&
+           point->current.available &&
+           !(point->current.quality & (IEC60870_QUALITY_INVALID | IEC60870_QUALITY_NON_TOPICAL |
+                                      IEC60870_QUALITY_SUBSTITUTED | IEC60870_QUALITY_BLOCKED));
+}
+
+bool mms_site_control_ready(MmsSite* site, int index)
+{
+    if (!site || index < 0 || index >= site->count) return false;
+    pthread_mutex_lock(&site->lock);
+    bool ready = control_ready(site, index);
+    pthread_mutex_unlock(&site->lock);
+    return ready;
+}
+
+uint64_t mms_site_command(MmsSite* site, int index, int target, unsigned timeout_ms)
+{
+    if (!site || index < 0 || index >= site->count) return 0;
+    pthread_mutex_lock(&site->lock);
+    RemotePoint* point = &site->points[index];
+    uint64_t ticket = 0;
+    if (control_ready(site, index) && point->current.value != target &&
+        (point->type == MMS_POINT_BOOL ? (target == 0 || target == 1) : (target == 1 || target == 2))) {
+        int count = 0;
+        for (int i = 0; i < site->count; ++i)
+            count += site->points[i].command.state == COMMAND_QUEUED ||
+                     site->points[i].command.state == COMMAND_RUNNING;
+        if (count < MAX_CONTROL_QUEUE) {
+            ticket = ++site->next_ticket;
+            point->command = (Command){ .ticket = ticket, .target = target, .state = COMMAND_QUEUED,
+                .deadline = now_ms(CLOCK_MONOTONIC) + timeout_ms };
+        }
+    }
+    pthread_mutex_unlock(&site->lock);
+    return ticket;
+}
+
+/* Cancel queued work. After dispatch, cancellation only stops confirmation and any further action. */
+static void abandon(Command* command)
+{
+    if (command->state == COMMAND_RUNNING) command->abandoned = true;
+    else command->state = COMMAND_IDLE;
+}
+
+int mms_site_command_result(MmsSite* site, int index, uint64_t ticket)
+{
+    pthread_mutex_lock(&site->lock);
+    Command* command = &site->points[index].command;
+    int result = -1;
+    if (command->ticket == ticket && !command->abandoned) {
+        if (command->state == COMMAND_OK || command->state == COMMAND_FAILED) {
+            result = command->state == COMMAND_OK ? 1 : -1;
+            command->state = COMMAND_IDLE;
+        } else if (command->state != COMMAND_IDLE) {
+            if (now_ms(CLOCK_MONOTONIC) < command->deadline) result = 0;
+            else abandon(command);
+        }
+    }
+    pthread_mutex_unlock(&site->lock);
+    return result;
+}
+
+void mms_site_cancel_command(MmsSite* site, int index, uint64_t ticket)
+{
+    pthread_mutex_lock(&site->lock);
+    Command* command = &site->points[index].command;
+    if (command->ticket == ticket) abandon(command);
+    pthread_mutex_unlock(&site->lock);
 }
 
 static bool exec_sql(MmsSite* site, const char* sql)
@@ -239,9 +350,13 @@ static bool read_value(RemotePoint* point, const MmsValue* value, double* out)
         *out = MmsValue_toUint32(value);
         return true;
     case MMS_BIT_STRING:
-        if (point->type != MMS_POINT_BITS && point->type != MMS_POINT_INTEGER) return false;
-        if (MmsValue_getBitStringSize(value) > 32) return false;
-        *out = MmsValue_getBitStringAsInteger(value);
+        if (point->type == MMS_POINT_DOUBLE) {
+            if (MmsValue_getBitStringSize(value) != 2) return false;
+            *out = Dbpos_fromMmsValue(value);
+        } else {
+            if (point->type != MMS_POINT_BITS || MmsValue_getBitStringSize(value) > 32) return false;
+            *out = MmsValue_getBitStringAsInteger(value);
+        }
         return true;
     case MMS_FLOAT:
         if (point->type != MMS_POINT_NUMBER) return false;
@@ -326,6 +441,8 @@ static void connection_state(Endpoint* endpoint, bool connected)
     for (int i = 0; i < site->count; ++i) {
         RemotePoint* point = &site->points[i];
         if (point->ied != (int)(endpoint - site->ieds)) continue;
+        if (!connected && (point->command.state == COMMAND_QUEUED || point->command.state == COMMAND_RUNNING))
+            point->command.state = COMMAND_FAILED;
         if (point->alarm) {
             MmsSample alarm = {.value = !connected, .time_ms = now_ms(CLOCK_REALTIME), .available = true};
             publish(endpoint, i, alarm);
@@ -638,6 +755,129 @@ static void delay(MmsSite* site, unsigned milliseconds)
     }
 }
 
+static bool command_live(MmsSite* site, const RemotePoint* point, IedConnection connection)
+{
+    pthread_mutex_lock(&site->lock);
+    bool live = !atomic_load(&site->stop) && !site->ieds[point->ied].resync &&
+        point->command.state == COMMAND_RUNNING && !point->command.abandoned &&
+        now_ms(CLOCK_MONOTONIC) < point->command.deadline;
+    pthread_mutex_unlock(&site->lock);
+    return live && IedConnection_getState(connection) == IED_STATE_CONNECTED;
+}
+
+static bool control_readback(IedConnection connection, RemotePoint* point, double* state)
+{
+    MmsValue* value = read_remote(connection, point, point->value);
+    MmsValue* quality = read_remote(connection, point, point->quality);
+    bool good = read_value(point, value, state) &&
+        !(read_quality(quality) & (IEC60870_QUALITY_INVALID | IEC60870_QUALITY_NON_TOPICAL |
+                                  IEC60870_QUALITY_SUBSTITUTED | IEC60870_QUALITY_BLOCKED));
+    MmsValue_delete(quality);
+    MmsValue_delete(value);
+    return good && (point->type == MMS_POINT_BOOL || *state == 1 || *state == 2);
+}
+
+static void control_termination(void* context, ControlObjectClient client)
+{
+    LastApplError error = ControlObjectClient_getLastApplError(client);
+    atomic_int* termination = context;
+    atomic_store(termination, error.error == CONTROL_ERROR_NO_ERROR &&
+        error.addCause == ADD_CAUSE_UNKNOWN ? 1 : -1);
+}
+
+static bool execute_control(Endpoint* endpoint, RemotePoint* point, IedConnection connection, int target)
+{
+    MmsSite* site = endpoint->site;
+    double initial;
+    /* An explicit, fresh upstream read is required before any operate. */
+    if (!command_live(site, point, connection) ||
+        !control_readback(connection, point, &initial) || initial == target ||
+        !command_live(site, point, connection)) return false;
+
+    ControlObjectClient client = ControlObjectClient_create(point->control, connection);
+    if (!client) return false;
+    bool success = false, selected = false, dispatched = false;
+    MmsValue* value = NULL;
+    atomic_int termination;
+    atomic_init(&termination, 0);
+    ControlModel model = ControlObjectClient_getControlModel(client);
+    if (model < CONTROL_MODEL_DIRECT_NORMAL || model > CONTROL_MODEL_SBO_ENHANCED ||
+        ControlObjectClient_getCtlValType(client) != MMS_BOOLEAN ||
+        !command_live(site, point, connection)) goto done;
+
+    bool enhanced = model == CONTROL_MODEL_DIRECT_ENHANCED || model == CONTROL_MODEL_SBO_ENHANCED;
+    bool sbo = model == CONTROL_MODEL_SBO_NORMAL || model == CONTROL_MODEL_SBO_ENHANCED;
+    value = MmsValue_newBoolean(point->type == MMS_POINT_BOOL ? target != 0 : target == 2);
+    if (!value) goto done;
+    ControlObjectClient_setOrigin(client, "protocol-gateway", CONTROL_ORCAT_REMOTE_CONTROL);
+    ControlObjectClient_setInterlockCheck(client, true);
+    ControlObjectClient_setSynchroCheck(client, true);
+    if (enhanced) ControlObjectClient_setCommandTerminationHandler(client, control_termination, &termination);
+    if (sbo) {
+        selected = enhanced ? ControlObjectClient_selectWithValue(client, value) :
+                              ControlObjectClient_select(client);
+        if (!selected) goto done;
+    }
+    if (!command_live(site, point, connection)) goto done;
+    dispatched = true;
+    if (!ControlObjectClient_operate(client, value, 0)) goto done;
+    if (enhanced) {
+        while (!atomic_load(&termination) && command_live(site, point, connection)) delay(site, 20);
+        if (atomic_load(&termination) != 1) goto done;
+    }
+    while (command_live(site, point, connection)) {
+        double feedback;
+        if (control_readback(connection, point, &feedback) && feedback == target &&
+            command_live(site, point, connection)) {
+            success = true;
+            break;
+        }
+        delay(site, 100);
+    }
+done:
+    if (selected && !dispatched && IedConnection_getState(connection) == IED_STATE_CONNECTED)
+        ControlObjectClient_cancel(client);
+    ControlObjectClient_destroy(client);
+    MmsValue_delete(value);
+    if (dispatched && !success) {
+        /* Do not let a late termination on this association confirm a newer command. */
+        pthread_mutex_lock(&site->lock);
+        endpoint->resync = true;
+        pthread_mutex_unlock(&site->lock);
+    }
+    return success;
+}
+
+static void service_control(Endpoint* endpoint, IedConnection connection)
+{
+    MmsSite* site = endpoint->site;
+    int ied = (int)(endpoint - site->ieds);
+    RemotePoint* next = NULL;
+    pthread_mutex_lock(&site->lock);
+    for (int i = 0; i < site->count; ++i) {
+        RemotePoint* point = &site->points[i];
+        if (point->ied != ied || point->command.state != COMMAND_QUEUED) continue;
+        if (point->command.deadline <= now_ms(CLOCK_MONOTONIC) || endpoint->resync) {
+            point->command.state = COMMAND_FAILED;
+            continue;
+        }
+        if (!next || point->command.ticket < next->command.ticket) next = point;
+    }
+    int target = 0;
+    if (next) {
+        next->command.state = COMMAND_RUNNING;
+        target = next->command.target;
+    }
+    pthread_mutex_unlock(&site->lock);
+    if (!next) return;
+    bool success = execute_control(endpoint, next, connection, target);
+    pthread_mutex_lock(&site->lock);
+    next->command.state = next->command.abandoned ? COMMAND_IDLE : success ? COMMAND_OK : COMMAND_FAILED;
+    pthread_mutex_unlock(&site->lock);
+    fprintf(stderr, "MMS source %s: command %s %s\n", endpoint->alias, next->control,
+            success ? "confirmed by readback" : "rejected or not confirmed");
+}
+
 static void* endpoint_main(void* arg)
 {
     Endpoint* endpoint = arg;
@@ -663,8 +903,14 @@ static void* endpoint_main(void* arg)
         connection_state(endpoint, true);
         uint64_t connected_at = now_ms(CLOCK_MONOTONIC);
         ClientReportControlBlock rcb = endpoint->rcb[0] ? enable_reports(endpoint, connection) : NULL;
+        uint64_t next_poll = 0;
         while (!atomic_load(&site->stop) && IedConnection_getState(connection) == IED_STATE_CONNECTED) {
-            poll_endpoint(endpoint, connection, rcb != NULL);
+            service_control(endpoint, connection);
+            uint64_t now = now_ms(CLOCK_MONOTONIC);
+            if (now >= next_poll) {
+                poll_endpoint(endpoint, connection, rcb != NULL);
+                next_poll = now + (unsigned)endpoint->poll_ms;
+            }
             pthread_mutex_lock(&site->lock);
             bool resync = endpoint->resync;
             bool request_gi = endpoint->needs_gi;
@@ -676,7 +922,7 @@ static void* endpoint_main(void* arg)
                 IedConnection_triggerGIReport(connection, &error, endpoint->rcb);
                 if (error != IED_ERROR_OK) break;
             }
-            delay(site, endpoint->poll_ms);
+            delay(site, 50);
         }
         if (rcb) {
             if (IedConnection_getState(connection) == IED_STATE_CONNECTED) {

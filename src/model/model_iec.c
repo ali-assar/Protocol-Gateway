@@ -1154,7 +1154,6 @@ int resolve_mapping_bindings(ServerCtx* ctx)
         binding->dpc_cache_valid = false;
         binding->pending_write = false;
         binding->pending_value = 0;
-        binding->pending_write_failures = 0;
         binding->pulse_active = false;
         binding->pulse_reset_value = 0;
         binding->pulse_deadline_ms = 0;

@@ -18,7 +18,7 @@ OBJ := $(SRC:src/%.c=$(OUT_DIR)/%.o)
 PROJECT_INCLUDES := -Isrc
 CHECKS := tests/test_cli_options.py tests/test_point_map_profiles.py tests/test_iec104_profile.py \
           tests/verify_iec60870_type_ids.py tests/test_modbus_tcp.py \
-          tests/test_modbus_tcp_command.py tests/test_mms_site.py
+          tests/test_modbus_tcp_command.py tests/test_mms_site.py tests/test_remote_controls.py
 
 IEC61850_SOURCE := third_party/libiec61850
 IEC61850_REVISION := $(BUILD)/libiec61850.revision

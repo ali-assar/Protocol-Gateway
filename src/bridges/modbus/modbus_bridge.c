@@ -623,26 +623,15 @@ static void modbus_process_pending_writes(ModbusBridge* bridge)
             default:
                 fprintf(stderr, "⚠️  Modbus: unsupported write mapping type %d for %s\n",
                         binding->row->mb_type, binding->row->iec_path);
-                success = true;
+                success = false;
                 break;
         }
 
         if (!success) {
-            pthread_mutex_lock(&bridge->pending_mutex);
-            binding->pending_write = true;
-            binding->pending_value = pending_value;
-            binding->pending_write_failures++;
-            pthread_mutex_unlock(&bridge->pending_mutex);
-
-            if (binding->pending_write_failures == 1 ||
-                binding->pending_write_failures == bridge->ctx->modbus_cfg.max_failures) {
-                fprintf(stderr, "⚠️  Modbus: write failure for %s (count=%u)\n",
-                        binding->row->iec_path, binding->pending_write_failures);
-            }
+            /* The device may have received the write even when its reply is lost. */
+            fprintf(stderr, "Modbus: write for %s not confirmed; not retrying\n",
+                    binding->row->iec_path);
         } else {
-            pthread_mutex_lock(&bridge->pending_mutex);
-            binding->pending_write_failures = 0;
-            pthread_mutex_unlock(&bridge->pending_mutex);
             usleep(bridge->ctx->modbus_cfg.interframe_us);
         }
     }
@@ -694,7 +683,6 @@ static ControlHandlerResult modbus_control_operate_handler(ControlAction action,
         return CONTROL_RESULT_FAILED;
 
     ModbusBridge* bridge = ctx->modbus_bridge;
-    /* operate locally even if bridge is not active */
 
     int32_t rawValue;
     if (modbus_control_object_uses_dpc(ctx, control_object)) {
